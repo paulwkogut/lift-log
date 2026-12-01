@@ -1927,7 +1927,8 @@
         items: [
           "Log an indoor treadmill walk from Home or History. Each segment has minutes, speed, and incline.",
           "Totals update as you type: time, estimated distance, and average speed and incline.",
-          "Saved walks stay in the cardio log, separate from lifting templates and personal records. Open one to edit it, delete it, or repeat it."
+          "Saved walks stay in the cardio log, separate from lifting templates and personal records. Open one to edit it, delete it, or repeat it.",
+          "JSON backups include treadmill walks. In Settings, export lifting or cardio as a CSV."
         ]
       },
       {
@@ -4220,20 +4221,34 @@
             <button class="settings-row tappable" data-action="export-json">
               <div>
                 <div class="k">Export JSON</div>
-                <div class="d">${count} set${count === 1 ? "" : "s"} · download a backup</div>
+                <div class="d">${backupCountLine()}</div>
               </div>
               <span class="chev">${chevron()}</span>
             </button>
             <button class="settings-row tappable" data-action="import-json">
               <div>
                 <div class="k">Import JSON</div>
-                <div class="d">Replace current data from a backup</div>
+                <div class="d">Replace sets and walks from a backup</div>
+              </div>
+              <span class="chev">${chevron()}</span>
+            </button>
+            <button class="settings-row tappable" data-action="export-lifting-csv">
+              <div>
+                <div class="k">Export lifting CSV</div>
+                <div class="d">${count === 1 ? "1 set" : count + " sets"} · one row per set</div>
+              </div>
+              <span class="chev">${chevron()}</span>
+            </button>
+            <button class="settings-row tappable" data-action="export-cardio-csv">
+              <div>
+                <div class="k">Export cardio CSV</div>
+                <div class="d">${cardioSessions.length === 1 ? "1 walk" : cardioSessions.length + " walks"} · one row per segment</div>
               </div>
               <span class="chev">${chevron()}</span>
             </button>
           </div>
           <input id="import-file" type="file" accept="application/json,.json" hidden>
-          <p class="hint">Your sets are saved to this account. Export a backup anytime.</p>
+          <p class="hint">Sets and walks stay with this account. JSON includes both. CSV opens in Excel or Sheets.</p>
           <div class="eyebrow">Feedback</div>
           <div class="settings-card">
             <button type="button" class="settings-row tappable" data-go="#/feedback" ${demoMode ? "disabled" : ""}>
@@ -4644,7 +4659,7 @@
           <div class="sheet" role="dialog" aria-modal="true" aria-label="Replace data">
             <div class="grab"></div>
             <h2>Replace all data?</h2>
-            <p class="hint">Importing a backup overwrites the exercises and sets in this account.</p>
+            <p class="hint">${importHint(modal.data)}</p>
             <div class="sheet-actions">
               <button class="btn ghost" data-action="close-modal" ${busy}>Cancel</button>
               <button class="btn primary" data-action="do-import" ${busy}>${modal.busy ? "Importing…" : "Import"}</button>
@@ -5158,6 +5173,8 @@
       if (action === "set-theme") return setThemeMode(el.getAttribute("data-mode"));
       if (action === "set-accent") return setAccent(el.getAttribute("data-accent"));
       if (action === "export-json") return exportJson();
+      if (action === "export-lifting-csv") return exportLiftingCsv();
+      if (action === "export-cardio-csv") return exportCardioCsv();
       if (action === "import-json") return chooseImportFile();
       if (action === "do-import") return doImport();
       if (action === "start-template") return startTemplate(el.getAttribute("data-id"));
@@ -5667,23 +5684,123 @@
         showToast((err && err.message) || "Couldn't delete the account.");
       }
     }
+    function backupCountLine() {
+      const sets = state.sets.length;
+      const walks = cardioSessions.length;
+      return (sets === 1 ? "1 set" : sets + " sets") + " · " + (walks === 1 ? "1 walk" : walks + " walks");
+    }
+    function backupCardioList(data) {
+      if (!data || typeof data !== "object") return null;
+      if (Array.isArray(data.cardioSessions)) return data.cardioSessions;
+      if (Array.isArray(data.cardio)) return data.cardio;
+      return null;
+    }
+    function importHint(data) {
+      const walks = backupCardioList(data);
+      const lifting = "Importing replaces the exercises and sets in this account.";
+      if (!walks) return lifting + " Walks already saved stay, because this file has no cardio.";
+      const label = walks.length === 1 ? "1 walk" : walks.length + " walks";
+      return lifting + " " + label + " in this file will replace saved walks.";
+    }
+    function exportCardioSessions() {
+      return cardioSessions.map(session => ({
+        id: session.id,
+        date: session.date,
+        notes: session.notes || "",
+        segments: (session.segments || []).map(seg => ({
+          minutes: seg.minutes,
+          speed: seg.speed,
+          incline: seg.incline
+        }))
+      }));
+    }
+    function downloadFile(filename, body, type) {
+      const blob = new Blob([body], { type: type || "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }
+    function csvCell(value) {
+      const text = value == null ? "" : String(value);
+      if (/[",\n\r]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
+      return text;
+    }
+    function toCsv(rows) {
+      return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+    }
+    function localTimestamp(ts) {
+      const date = new Date(ts);
+      const pad = n => String(n).padStart(2, "0");
+      return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+        + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+    }
     function exportJson() {
       const payload = {
         version: 2,
         settings: { unit: state.settings.unit },
         exercises: state.exercises,
         sets: state.sets,
-        cardio: cardioSessions
+        cardioSessions: exportCardioSessions()
       };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      const day = todayKey(Date.now());
-      a.href = URL.createObjectURL(blob);
-      a.download = "lift-log-backup-" + day + ".json";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      downloadFile("lift-log-backup-" + todayKey(Date.now()) + ".json", JSON.stringify(payload, null, 2), "application/json");
       showToast("Backup downloaded");
+    }
+    function exportLiftingCsv() {
+      const header = ["Date", "Timestamp", "Exercise", "Weight", "Unit", "Reps", "Set ID", "Exercise ID"];
+      const rows = state.sets.slice().sort((a, b) => a.createdAt - b.createdAt).map(set => {
+        const ex = exerciseById(set.exerciseId);
+        return [
+          todayKey(set.createdAt),
+          localTimestamp(set.createdAt),
+          ex ? ex.name : "",
+          fmtWeight(set.weightLbs, false),
+          unit(),
+          set.reps,
+          set.id,
+          set.exerciseId
+        ];
+      });
+      downloadFile("lift-log-lifting-" + todayKey(Date.now()) + ".csv", toCsv([header].concat(rows)), "text/csv");
+      showToast("Lifting CSV downloaded");
+    }
+    function exportCardioCsv() {
+      const header = [
+        "Date",
+        "Session ID",
+        "Total Duration (min)",
+        "Estimated Distance (mi)",
+        "Weighted Avg Speed (mph)",
+        "Weighted Avg Incline",
+        "Segment",
+        "Segment Duration (min)",
+        "Segment Speed (mph)",
+        "Segment Incline",
+        "Notes"
+      ];
+      const rows = [];
+      cardioSessions.forEach(session => {
+        const totals = cardioTotals(session.segments);
+        (session.segments || []).forEach((seg, index) => {
+          rows.push([
+            session.date,
+            session.id,
+            fmtMinutes(totals.minutes),
+            totals.distance.toFixed(2),
+            fmtCardio(totals.avgSpeed, 2),
+            fmtCardio(totals.avgIncline, 2),
+            index + 1,
+            seg.minutes,
+            seg.speed,
+            seg.incline,
+            session.notes || ""
+          ]);
+        });
+      });
+      downloadFile("lift-log-cardio-" + todayKey(Date.now()) + ".csv", toCsv([header].concat(rows)), "text/csv");
+      showToast("Cardio CSV downloaded");
     }
 
     function chooseImportFile() {
@@ -5731,7 +5848,8 @@
         draftExId = null;
         dataReadyFor = null;
         await loadAccount();
-        if (Array.isArray(data.cardio)) await replaceCardioFromBackup(data.cardio);
+        const walks = backupCardioList(data);
+        if (walks) await replaceCardioFromBackup(walks);
         showToast("Backup imported");
       } catch (err) {
         modal = null;
