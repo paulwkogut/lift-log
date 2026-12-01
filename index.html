@@ -937,6 +937,70 @@
       line-height: 1;
     }
     .icon-x:active { transform: scale(0.96); }
+    .cardio-log { margin: 8px 0 18px; }
+    .cardio-summary.pr-grid { margin-bottom: 8px; }
+    .cardio-summary .pr-card { padding: 8px 12px 6px; }
+    .cardio-summary .pr-card .val { font-size: 26px; margin-top: 0; }
+    .cardio-hint { padding: 0 2px 8px; }
+    .cardio-seg {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 0 10px 8px;
+      margin-bottom: 6px;
+    }
+    .cardio-seg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 36px;
+    }
+    .cardio-seg-head .name { font-weight: 750; letter-spacing: -0.02em; }
+    .cardio-fields {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+    .cardio-fields .field-lbl { font-size: 11px; margin-bottom: 4px; }
+    .cardio-fields .num-input {
+      min-height: 48px;
+      font-size: 22px;
+      font-weight: 750;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 0;
+      padding: 8px 4px;
+    }
+    textarea.cardio-notes { min-height: 88px; }
+    .cardio-row {
+      flex-direction: column;
+      align-items: stretch;
+      padding: 8px 12px 4px 14px;
+    }
+    .cardio-row .meta {
+      text-align: left;
+      background: none;
+      border: 0;
+      padding: 0;
+      min-height: 0;
+    }
+    .cardio-row .mini { align-self: center; }
+    .cardio-row .name { min-height: 32px; }
+    .cardio-row .last {
+      display: block;
+      min-height: 0;
+      width: auto;
+      white-space: normal;
+      padding-bottom: 2px;
+    }
+    .cardio-preview {
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.35;
+      display: block;
+      padding: 0 0 8px;
+    }
     .grip {
       width: 18px;
       flex-shrink: 0;
@@ -1855,8 +1919,17 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.19";
+    const APP_VERSION = "1.20";
     const RELEASE_NOTES = [
+      {
+        version: "1.20",
+        date: "December 1, 2026",
+        items: [
+          "Log an indoor treadmill walk from Home or History. Each segment has minutes, speed, and incline.",
+          "Totals update as you type: time, estimated distance, and average speed and incline.",
+          "Saved walks stay in the cardio log, separate from lifting templates and personal records. Open one to edit it, delete it, or repeat it."
+        ]
+      },
       {
         version: "1.19",
         date: "November 24, 2026",
@@ -1918,6 +1991,10 @@
     let progressRange = "all";
     const DEFAULT_REST_MESSAGE = "Break is over bruh. Get back to work";
     let restMessageColumn = true;
+    let cardioSessions = [];
+    let cardioMode = "";
+    let cardioDraft = null;
+    let cardioFocusIndex = -1;
     let historyShown = 12;
     let historyCursor = null;
     let historyFocus = "";
@@ -2027,6 +2104,10 @@
       if (h === "/history") return { name: "history" };
       const hist = h.match(/^\/history\/(\d{4}-\d{2}-\d{2})$/);
       if (hist) return { name: "history", id: hist[1] };
+      if (h === "/cardio") return { name: "cardio" };
+      if (h === "/cardio/new") return { name: "cardio", id: "new" };
+      const cardio = h.match(/^\/cardio\/([^/]+)$/);
+      if (cardio) return { name: "cardio", id: decodeURIComponent(cardio[1]) };
       if (h === "/library") return { name: "library" };
       if (h === "/progress") return { name: "progress" };
       const pg = h.match(/^\/progress\/([^/]+)$/);
@@ -2338,6 +2419,8 @@
         applyRestMessageFromServer(pack.settings);
         await loadTemplates();
         if (seq !== loadSeq) return;
+        await loadCardio();
+        if (seq !== loadSeq) return;
         dataReadyFor = uid;
         loading = false;
         bootError = "";
@@ -2582,6 +2665,9 @@
         screenLockHold = false;
         syncScreenLock();
         templatesMode = "local";
+        cardioSessions = [];
+        cardioMode = "";
+        cardioDraft = null;
         modal = null;
         draft = { weight: "", reps: "" };
         draftExId = null;
@@ -2672,6 +2758,7 @@
       if (route.name === "exercise") return "exercise";
       if (route.name === "workout") return "workout";
       if (route.name === "history") return "history";
+      if (route.name === "cardio") return "cardio";
       if (route.name === "template") return "template";
       if (route.name === "library") return "library";
       if (route.name === "progress") return "progress";
@@ -2689,7 +2776,9 @@
     }
     function render() {
       if (templateDrag) return;
+      route = parseHash();
       readLoggedDraft();
+      syncCardioDraft();
       const scrollY = window.scrollY;
       const active = document.activeElement;
       const activeId = active && active.id;
@@ -2712,6 +2801,7 @@
       else if (screen === "exercise") html = renderExercise();
       else if (screen === "workout") html = renderWorkout();
       else if (screen === "history") html = renderHistory();
+      else if (screen === "cardio") html = renderCardio();
       else if (screen === "template") html = renderTemplateEditor();
       else if (screen === "library") html = renderLibrary();
       else if (screen === "progress") html = renderProgress();
@@ -2769,6 +2859,14 @@
         const target = document.getElementById("hist-" + historyFocus);
         historyFocus = "";
         if (target && target.scrollIntoView) target.scrollIntoView({ block: "center" });
+      }
+      if (cardioFocusIndex >= 0) {
+        const target = document.getElementById("cardio-min-" + cardioFocusIndex);
+        cardioFocusIndex = -1;
+        if (target) {
+          if (target.scrollIntoView) target.scrollIntoView({ block: "center" });
+          target.focus();
+        }
       }
     }
 
@@ -3317,6 +3415,7 @@
           <h1>History</h1>
         </header>
         <main class="screen">
+          <button type="button" class="browse-lib" data-go="#/cardio">Cardio log</button>
           <div class="ex-list">${rows || `<div class="empty">No workouts yet. Log a set to start a history.</div>`}</div>
           ${more}
         </main>`;
@@ -3513,6 +3612,7 @@
         <main class="screen">
           ${renderHomeCalendar()}
           ${renderWorkoutSection()}
+          ${renderCardioSection()}
           <div class="eyebrow">Exercises</div>
           <button type="button" class="browse-lib" data-go="#/progress">Progress</button>
           <button type="button" class="browse-lib" data-go="#/history">Workout history</button>
@@ -3745,7 +3845,9 @@
       demoBackup = {
         state: JSON.parse(JSON.stringify(state)),
         activeWorkout: activeWorkout ? JSON.parse(JSON.stringify(activeWorkout)) : null,
-        templatesMode
+        templatesMode,
+        cardioSessions: JSON.parse(JSON.stringify(cardioSessions)),
+        cardioMode
       };
       demoMode = true;
       restSession = null;
@@ -3765,6 +3867,9 @@
         lastTemplateId: sample.templates[0].id
       };
       templatesMode = "local";
+      cardioSessions = [];
+      cardioMode = "local";
+      cardioDraft = null;
       go("#/");
     }
     function exitDemo() {
@@ -3772,6 +3877,9 @@
       state = demoBackup.state;
       activeWorkout = demoBackup.activeWorkout;
       templatesMode = demoBackup.templatesMode;
+      cardioSessions = demoBackup.cardioSessions || [];
+      cardioMode = demoBackup.cardioMode || "";
+      cardioDraft = null;
       workoutDrafts = {};
       planDrafts = {};
       demoBackup = null;
@@ -4405,6 +4513,19 @@
           </div>
         </div>`;
       }
+      if (modal.type === "delete-cardio") {
+        return `<div class="overlay" data-action="close-modal">
+          <div class="sheet" role="dialog" aria-modal="true" aria-label="Delete treadmill walk">
+            <div class="grab"></div>
+            <h2>Delete this walk?</h2>
+            <p class="hint">This removes the treadmill walk and its segments. This can't be undone.</p>
+            <div class="sheet-actions">
+              <button type="button" class="btn ghost" data-action="close-modal" ${modal.busy ? "disabled" : ""}>Cancel</button>
+              <button type="button" class="btn danger" data-action="cardio-delete" ${modal.busy ? "disabled" : ""}>Delete walk</button>
+            </div>
+          </div>
+        </div>`;
+      }
       if (modal.type === "delete-account") {
         const phrase = modal.phrase || "";
         const ready = phrase.trim() === "DELETE" && !modal.busy;
@@ -4827,6 +4948,29 @@
         });
       });
 
+      const cardioDate = document.getElementById("cardio-date");
+      const cardioNotes = document.getElementById("cardio-notes");
+      if (cardioDate && cardioDraft) {
+        cardioDate.addEventListener("input", () => {
+          cardioDraft.date = cardioDate.value;
+        });
+      }
+      if (cardioNotes && cardioDraft) {
+        cardioNotes.addEventListener("input", () => {
+          cardioDraft.notes = cardioNotes.value.slice(0, 500);
+        });
+      }
+      document.querySelectorAll("[data-seg-field]").forEach(input => {
+        selectField(input);
+        input.addEventListener("input", () => {
+          if (!cardioDraft) return;
+          const index = Number(input.getAttribute("data-seg-index"));
+          const field = input.getAttribute("data-seg-field");
+          if (!cardioDraft.segments[index] || !field) return;
+          cardioDraft.segments[index][field] = input.value;
+          updateCardioSummary();
+        });
+      });
       const authFormEl = document.getElementById("auth-form");
       if (authFormEl) authFormEl.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -5097,6 +5241,16 @@
         return render();
       }
       if (action === "history-delete-confirm") return deleteWorkout();
+      if (action === "cardio-add") return addCardioSegment();
+      if (action === "cardio-remove") return removeCardioSegment(Number(el.getAttribute("data-index")));
+      if (action === "cardio-save") return saveCardio();
+      if (action === "cardio-delete-open") {
+        readCardioFields();
+        modal = { type: "delete-cardio", id: el.getAttribute("data-id") };
+        return render();
+      }
+      if (action === "cardio-delete") return deleteCardio();
+      if (action === "cardio-repeat") return repeatCardio(el.getAttribute("data-id"));
       if (action === "history-add-open") {
         modal = { type: "add-history-exercise", date: el.getAttribute("data-date"), value: "", query: "", browseOpen: false };
         ensureCatalog();
@@ -5518,7 +5672,8 @@
         version: 2,
         settings: { unit: state.settings.unit },
         exercises: state.exercises,
-        sets: state.sets
+        sets: state.sets,
+        cardio: cardioSessions
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
@@ -5576,6 +5731,7 @@
         draftExId = null;
         dataReadyFor = null;
         await loadAccount();
+        if (Array.isArray(data.cardio)) await replaceCardioFromBackup(data.cardio);
         showToast("Backup imported");
       } catch (err) {
         modal = null;
@@ -5881,7 +6037,541 @@
       state.exercises.push(ex);
       return ex;
     }
+    function validDay(key) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key || "")) return false;
+      const parts = key.split("-").map(Number);
+      const date = new Date(parts[0], parts[1] - 1, parts[2]);
+      return date.getFullYear() === parts[0] && date.getMonth() === parts[1] - 1 && date.getDate() === parts[2];
+    }
+    function parseCardioNum(value) {
+      if (typeof value === "number") return Number.isFinite(value) ? value : null;
+      const text = String(value == null ? "" : value).trim().replace(",", ".");
+      if (!text || text === "." || text === "-" || text === "-.") return null;
+      const n = Number(text);
+      return Number.isFinite(n) ? n : null;
+    }
+    function fmtCardio(n, digits) {
+      if (!Number.isFinite(n)) return "—";
+      return n.toFixed(digits).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+    }
+    function fmtMinutes(n) {
+      if (!Number.isFinite(n)) return "—";
+      const rounded = Math.round(n * 10) / 10;
+      if (Math.abs(rounded - Math.round(rounded)) < 0.001) return String(Math.round(rounded));
+      return rounded.toFixed(1);
+    }
+    function cardioTotals(segments) {
+      let minutes = 0;
+      let distance = 0;
+      let inclineWeighted = 0;
+      let complete = 0;
+      (segments || []).forEach(seg => {
+        const mins = parseCardioNum(seg && seg.minutes);
+        const speed = parseCardioNum(seg && seg.speed);
+        const incline = parseCardioNum(seg && seg.incline);
+        if (mins == null || speed == null || incline == null) return;
+        if (mins <= 0 || speed < 0 || incline < 0) return;
+        minutes += mins;
+        distance += speed * mins / 60;
+        inclineWeighted += incline * mins;
+        complete += 1;
+      });
+      return {
+        minutes,
+        distance,
+        avgSpeed: minutes > 0 ? distance / (minutes / 60) : 0,
+        avgIncline: minutes > 0 ? inclineWeighted / minutes : 0,
+        complete
+      };
+    }
+    function blankSegment() {
+      return { minutes: "", speed: "", incline: "" };
+    }
+    function formatCardioInput(n) {
+      const rounded = Math.round(Number(n) * 100) / 100;
+      if (!Number.isFinite(rounded)) return "";
+      return String(rounded);
+    }
+    function cardioCacheKey() {
+      return "lift-log-cardio:" + (session && session.user ? session.user.id : "");
+    }
+    function readCardioCache() {
+      try {
+        const raw = localStorage.getItem(cardioCacheKey());
+        if (!raw) return [];
+        const data = JSON.parse(raw);
+        if (!Array.isArray(data)) return [];
+        return data.map(rowToCardio).filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+    function cacheCardio() {
+      if (demoMode || !session || !session.user) return;
+      localStorage.setItem(cardioCacheKey(), JSON.stringify(cardioSessions));
+    }
+    function normalizeStoredSegment(seg) {
+      const minutes = Number(seg && seg.minutes);
+      const speed = Number(seg && seg.speed);
+      const incline = Number(seg && seg.incline);
+      if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 300) return null;
+      if (!Number.isFinite(speed) || speed < 0 || speed > 15) return null;
+      if (!Number.isFinite(incline) || incline < 0 || incline > 40) return null;
+      return {
+        minutes: Math.round(minutes * 100) / 100,
+        speed: Math.round(speed * 100) / 100,
+        incline: Math.round(incline * 100) / 100
+      };
+    }
+    function rowToCardio(row) {
+      if (!row || typeof row !== "object") return null;
+      const segments = Array.isArray(row.segments) ? row.segments.map(normalizeStoredSegment).filter(Boolean) : [];
+      const date = String(row.date || row.performed_on || "").slice(0, 10);
+      if (!row.id || !validDay(date) || !segments.length) return null;
+      const createdAt = row.createdAt || (row.created_at ? new Date(row.created_at).getTime() : Date.now());
+      const updatedAt = row.updatedAt || (row.updated_at ? new Date(row.updated_at).getTime() : createdAt);
+      return {
+        id: String(row.id),
+        kind: "treadmill",
+        date,
+        notes: String(row.notes || "").slice(0, 500),
+        segments,
+        createdAt,
+        updatedAt
+      };
+    }
+    function sessionToRow(row) {
+      return {
+        id: row.id,
+        user_id: session.user.id,
+        kind: "treadmill",
+        performed_on: row.date,
+        notes: row.notes || "",
+        segments: row.segments
+      };
+    }
+    function sortCardio() {
+      cardioSessions.sort((a, b) => {
+        if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    }
+    function cardioById(id) {
+      return cardioSessions.find(s => s.id === id) || null;
+    }
+    function syncCardioDraft() {
+      if (!session || route.name !== "cardio" || !route.id) {
+        if (route.name !== "cardio" || !route.id) cardioDraft = null;
+        return;
+      }
+      if (route.id === "new") {
+        if (cardioDraft && cardioDraft.routeKey === "new") return;
+        cardioDraft = {
+          routeKey: "new",
+          id: null,
+          date: todayKey(Date.now()),
+          notes: "",
+          segments: [blankSegment()]
+        };
+        return;
+      }
+      if (cardioDraft && cardioDraft.routeKey === route.id) return;
+      const found = cardioById(route.id);
+      if (!found) {
+        cardioDraft = null;
+        return;
+      }
+      cardioDraft = {
+        routeKey: found.id,
+        id: found.id,
+        date: found.date,
+        notes: found.notes || "",
+        segments: found.segments.map(seg => ({
+          minutes: formatCardioInput(seg.minutes),
+          speed: formatCardioInput(seg.speed),
+          incline: formatCardioInput(seg.incline)
+        }))
+      };
+      if (!cardioDraft.segments.length) cardioDraft.segments.push(blankSegment());
+    }
+    function readCardioFields() {
+      if (!cardioDraft) return;
+      const date = document.getElementById("cardio-date");
+      const notes = document.getElementById("cardio-notes");
+      if (date) cardioDraft.date = date.value;
+      if (notes) cardioDraft.notes = notes.value.slice(0, 500);
+      cardioDraft.segments.forEach((seg, index) => {
+        const mins = document.getElementById("cardio-min-" + index);
+        const mph = document.getElementById("cardio-mph-" + index);
+        const inc = document.getElementById("cardio-inc-" + index);
+        if (mins) seg.minutes = mins.value;
+        if (mph) seg.speed = mph.value;
+        if (inc) seg.incline = inc.value;
+      });
+    }
+    function cardioSummaryCards(segments) {
+      const totals = cardioTotals(segments);
+      const none = !totals.complete;
+      const cells = [
+        ["Duration", none ? "—" : fmtMinutes(totals.minutes), "min", "cardio-duration"],
+        ["Distance", none ? "—" : totals.distance.toFixed(2), "miles", "cardio-distance"],
+        ["Avg speed", none ? "—" : fmtCardio(totals.avgSpeed, 2), "mph", "cardio-speed"],
+        ["Avg incline", none ? "—" : fmtCardio(totals.avgIncline, 2), "weighted", "cardio-incline"]
+      ];
+      return cells.map(([lbl, val, sub, id]) => `<div class="pr-card"><div class="lbl">${lbl}</div><div class="val" id="${id}">${escapeHtml(val)}</div><div class="sub">${escapeHtml(sub)}</div></div>`).join("");
+    }
+    function updateCardioSummary() {
+      const box = document.getElementById("cardio-summary");
+      if (!box || !cardioDraft) return;
+      box.innerHTML = cardioSummaryCards(cardioDraft.segments);
+    }
+    function cardioPreviewHtml(segments) {
+      return (segments || []).map(seg => escapeHtml(
+        fmtMinutes(seg.minutes) + " min @ " + fmtCardio(seg.speed, 2) + " mph, incline " + fmtCardio(seg.incline, 2)
+      )).join("<br>");
+    }
+    function cardioLocalNote() {
+      if (demoMode || cardioMode !== "local") return "";
+      return `<p class="hint">Saved on this phone until the cardio table is set up in Supabase.</p>`;
+    }
+    function cleanSegments(raw) {
+      const out = [];
+      const list = Array.isArray(raw) ? raw : [];
+      for (let i = 0; i < list.length; i++) {
+        const seg = list[i] || {};
+        const minutesText = String(seg.minutes == null ? "" : seg.minutes).trim();
+        const speedText = String(seg.speed == null ? "" : seg.speed).trim();
+        const inclineText = String(seg.incline == null ? "" : seg.incline).trim();
+        if (!minutesText && !speedText && !inclineText) continue;
+        const minutes = parseCardioNum(minutesText);
+        const speed = parseCardioNum(speedText);
+        const incline = parseCardioNum(inclineText);
+        const n = i + 1;
+        if (minutes == null || minutes <= 0 || minutes > 300) return { error: "Enter minutes for segment " + n };
+        if (speed == null || speed < 0 || speed > 15) return { error: "Enter mph for segment " + n };
+        if (incline == null || incline < 0 || incline > 40) return { error: "Enter incline for segment " + n };
+        out.push({
+          minutes: Math.round(minutes * 100) / 100,
+          speed: Math.round(speed * 100) / 100,
+          incline: Math.round(incline * 100) / 100
+        });
+      }
+      if (!out.length) return { error: "Add a segment" };
+      if (out.length > 24) return { error: "24 segments max" };
+      return { segments: out };
+    }
+    async function loadCardio() {
+      if (demoMode || !session || !session.user) return;
+      const cached = readCardioCache();
+      try {
+        const res = await sb.from("cardio_sessions")
+          .select("id,kind,performed_on,notes,segments,created_at,updated_at")
+          .order("performed_on", { ascending: false })
+          .order("created_at", { ascending: false });
+        if (res.error) {
+          console.warn(res.error);
+          if (isMissingSchema(res.error)) {
+            cardioMode = "local";
+            cardioSessions = cached;
+            sortCardio();
+          } else if (!cardioSessions.length) {
+            cardioSessions = cached;
+            sortCardio();
+          }
+          return;
+        }
+        cardioMode = "remote";
+        const remote = (res.data || []).map(rowToCardio).filter(Boolean);
+        const remoteIds = new Set(remote.map(s => s.id));
+        const pending = cached.filter(s => !remoteIds.has(s.id));
+        if (pending.length) {
+          const ins = await sb.from("cardio_sessions").insert(pending.map(sessionToRow));
+          if (ins.error) {
+            if (isMissingSchema(ins.error)) {
+              cardioMode = "local";
+              cardioSessions = cached;
+              sortCardio();
+              return;
+            }
+            console.warn(ins.error);
+            pending.forEach(s => { if (!remoteIds.has(s.id)) remote.push(s); });
+          } else {
+            pending.forEach(s => remote.push(s));
+          }
+        }
+        cardioSessions = remote;
+        sortCardio();
+        cacheCardio();
+      } catch (err) {
+        console.warn(err);
+        if (!cardioSessions.length) {
+          cardioSessions = cached;
+          sortCardio();
+        }
+      }
+    }
+    async function persistCardio(row, isNew) {
+      if (demoMode || cardioMode === "local") return;
+      const payload = sessionToRow(row);
+      const res = isNew
+        ? await sb.from("cardio_sessions").insert(payload)
+        : await sb.from("cardio_sessions").update({
+          performed_on: payload.performed_on,
+          notes: payload.notes,
+          segments: payload.segments,
+          kind: "treadmill"
+        }).eq("id", row.id);
+      if (res.error) {
+        if (isMissingSchema(res.error)) {
+          cardioMode = "local";
+          return;
+        }
+        throw asError(res.error, "Couldn't save that walk.");
+      }
+      cardioMode = "remote";
+    }
+    async function saveCardio() {
+      if (saving || !cardioDraft) return;
+      readCardioFields();
+      const date = String(cardioDraft.date || "");
+      if (!validDay(date)) { showToast("Choose a date"); return; }
+      const cleaned = cleanSegments(cardioDraft.segments);
+      if (cleaned.error) { showToast(cleaned.error); return; }
+      const notes = String(cardioDraft.notes || "").trim().slice(0, 500);
+      const existing = cardioDraft.id ? cardioById(cardioDraft.id) : null;
+      const now = Date.now();
+      const sessionRow = {
+        id: existing ? existing.id : uid(),
+        kind: "treadmill",
+        date,
+        notes,
+        segments: cleaned.segments,
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now
+      };
+      saving = true;
+      render();
+      try {
+        if (!demoMode) await persistCardio(sessionRow, !existing);
+        if (existing) cardioSessions = cardioSessions.map(s => s.id === sessionRow.id ? sessionRow : s);
+        else cardioSessions.push(sessionRow);
+        sortCardio();
+        if (!demoMode) cacheCardio();
+        cardioDraft = null;
+        saving = false;
+        go("#/cardio");
+        showToast(cardioMode === "local" && !demoMode ? "Walk saved on this phone" : "Walk saved");
+      } catch (err) {
+        saving = false;
+        toastError(err, "Couldn't save that walk.");
+      }
+    }
+    async function deleteCardio() {
+      if (!modal || modal.type !== "delete-cardio" || modal.busy) return;
+      const id = modal.id;
+      const previous = cardioSessions.slice();
+      cardioSessions = cardioSessions.filter(s => s.id !== id);
+      modal = { type: "delete-cardio", id, busy: true };
+      render();
+      try {
+        if (!demoMode && cardioMode !== "local") {
+          const res = await sb.from("cardio_sessions").delete().eq("id", id);
+          if (res.error) {
+            if (!isMissingSchema(res.error)) throw asError(res.error, "Couldn't delete that walk.");
+            cardioMode = "local";
+          }
+        }
+        if (!demoMode) cacheCardio();
+        cardioDraft = null;
+        modal = null;
+        go("#/cardio");
+        showToast("Walk deleted");
+      } catch (err) {
+        cardioSessions = previous;
+        modal = { type: "delete-cardio", id, busy: false };
+        toastError(err, "Couldn't delete that walk.");
+      }
+    }
+    function repeatCardio(id) {
+      const src = cardioById(id);
+      if (!src) { showToast("That walk is gone"); return; }
+      cardioDraft = {
+        routeKey: "new",
+        id: null,
+        date: todayKey(Date.now()),
+        notes: "",
+        segments: src.segments.map(seg => ({
+          minutes: formatCardioInput(seg.minutes),
+          speed: formatCardioInput(seg.speed),
+          incline: formatCardioInput(seg.incline)
+        }))
+      };
+      if (!cardioDraft.segments.length) cardioDraft.segments.push(blankSegment());
+      go("#/cardio/new");
+      showToast("Copied that walk");
+    }
+    function addCardioSegment() {
+      readCardioFields();
+      if (!cardioDraft) return;
+      if (cardioDraft.segments.length >= 24) { showToast("24 segments max"); return; }
+      cardioDraft.segments.push(blankSegment());
+      cardioFocusIndex = cardioDraft.segments.length - 1;
+      render();
+    }
+    function removeCardioSegment(index) {
+      readCardioFields();
+      if (!cardioDraft || !cardioDraft.segments[index]) return;
+      cardioDraft.segments.splice(index, 1);
+      render();
+    }
+    async function replaceCardioFromBackup(list) {
+      const next = [];
+      (list || []).forEach(item => {
+        const cleaned = cleanSegments(item && item.segments);
+        if (cleaned.error) return;
+        const date = String((item && (item.date || item.performed_on)) || "").slice(0, 10);
+        if (!validDay(date)) return;
+        const now = Date.now();
+        next.push({
+          id: uid(),
+          kind: "treadmill",
+          date,
+          notes: String((item && item.notes) || "").trim().slice(0, 500),
+          segments: cleaned.segments,
+          createdAt: now,
+          updatedAt: now
+        });
+      });
+      if (!next.length && list && list.length) throw new Error("Couldn't read walks in that backup.");
+      if (!demoMode && cardioMode === "remote") {
+        const ins = next.length
+          ? await sb.from("cardio_sessions").insert(next.map(sessionToRow))
+          : { error: null };
+        if (ins.error) {
+          if (!isMissingSchema(ins.error)) throw asError(ins.error, "Couldn't import walks.");
+          cardioMode = "local";
+        } else {
+          const keep = new Set(next.map(s => s.id));
+          const stale = cardioSessions.map(s => s.id).filter(id => !keep.has(id));
+          if (stale.length) {
+            const del = await sb.from("cardio_sessions").delete().in("id", stale);
+            if (del.error && !isMissingSchema(del.error)) console.warn(del.error);
+          }
+        }
+      }
+      cardioSessions = next;
+      sortCardio();
+      if (!demoMode) cacheCardio();
+    }
+    function renderCardioSection() {
+      const last = cardioSessions[0];
+      let sub = "No walks yet";
+      if (last) {
+        const totals = cardioTotals(last.segments);
+        sub = formatDay(last.date) + " · " + fmtMinutes(totals.minutes) + " min · " + totals.distance.toFixed(2) + " mi";
+      }
+      return `<div class="eyebrow">Cardio</div>
+        <button type="button" class="ex-row" data-go="#/cardio">
+          <span class="meta"><span class="name">Treadmill walks</span><span class="last">${escapeHtml(sub)}</span></span>
+          <span class="chev" aria-hidden="true">${chevron()}</span>
+        </button>
+        <button type="button" class="add-ex cardio-log" data-go="#/cardio/new">+ Log treadmill walk</button>`;
+    }
+    function renderCardio() {
+      if (route.id) return renderCardioEditor();
+      return renderCardioList();
+    }
+    function renderCardioList() {
+      const rows = cardioSessions.map(session => {
+        const totals = cardioTotals(session.segments);
+        const bits = [
+          fmtMinutes(totals.minutes) + " min",
+          totals.distance.toFixed(2) + " mi",
+          fmtCardio(totals.avgSpeed, 2) + " mph",
+          "incline " + fmtCardio(totals.avgIncline, 2)
+        ];
+        return `<div class="ex-row cardio-row">
+          <button type="button" class="meta" data-go="#/cardio/${encodeURIComponent(session.id)}" aria-label="View treadmill walk on ${escapeHtml(formatDay(session.date))}">
+            <span class="name">${escapeHtml(formatDay(session.date))}</span>
+            <span class="last">${escapeHtml(bits.join(" · "))}</span>
+            <span class="cardio-preview">${cardioPreviewHtml(session.segments)}</span>
+          </button>
+          <button type="button" class="mini" data-action="cardio-repeat" data-id="${escapeHtml(session.id)}">Repeat</button>
+        </div>`;
+      }).join("");
+      return `<header class="topbar">
+          <button class="icon-btn" data-go="#/" aria-label="Back">${backIcon()}</button>
+          <h1>Cardio</h1>
+        </header>
+        <main class="screen">
+          <div class="eyebrow">Treadmill walks</div>
+          ${cardioLocalNote()}
+          <div class="ex-list">${rows || `<div class="empty">No treadmill walks yet.</div>`}</div>
+          <div class="add-ex-wrap">
+            <button type="button" class="add-ex" data-go="#/cardio/new">+ Log treadmill walk</button>
+          </div>
+        </main>`;
+    }
+    function renderCardioEditor() {
+      if (!cardioDraft) {
+        return `<header class="topbar">
+            <button class="icon-btn" data-go="#/cardio" aria-label="Back">${backIcon()}</button>
+            <h1>Treadmill walk</h1>
+          </header>
+          <main class="screen"><div class="empty">That walk is gone.</div>
+          <button type="button" class="add-ex" data-go="#/cardio">Back to cardio log</button></main>`;
+      }
+      const segments = cardioDraft.segments.map((seg, index) => {
+        const n = index + 1;
+        return `<section class="cardio-seg">
+          <div class="cardio-seg-head">
+            <span class="name">Segment ${n}</span>
+            <button type="button" class="icon-x" data-action="cardio-remove" data-index="${index}" aria-label="Remove segment ${n}">×</button>
+          </div>
+          <div class="cardio-fields">
+            <div>
+              <label class="field-lbl" for="cardio-min-${index}">Min</label>
+              <input class="num-input" id="cardio-min-${index}" data-seg-index="${index}" data-seg-field="minutes" inputmode="decimal" autocomplete="off" value="${escapeHtml(seg.minutes)}" aria-label="Segment ${n} duration in minutes">
+            </div>
+            <div>
+              <label class="field-lbl" for="cardio-mph-${index}">mph</label>
+              <input class="num-input" id="cardio-mph-${index}" data-seg-index="${index}" data-seg-field="speed" inputmode="decimal" autocomplete="off" value="${escapeHtml(seg.speed)}" aria-label="Segment ${n} speed in miles per hour">
+            </div>
+            <div>
+              <label class="field-lbl" for="cardio-inc-${index}">Incline</label>
+              <input class="num-input" id="cardio-inc-${index}" data-seg-index="${index}" data-seg-field="incline" inputmode="decimal" autocomplete="off" value="${escapeHtml(seg.incline)}" aria-label="Segment ${n} incline">
+            </div>
+          </div>
+        </section>`;
+      }).join("");
+      const repeat = cardioDraft.id
+        ? `<button type="button" class="add-ex" data-action="cardio-repeat" data-id="${escapeHtml(cardioDraft.id)}">Repeat this walk</button>`
+        : "";
+      const del = cardioDraft.id
+        ? `<button type="button" class="btn danger delete-account" data-action="cardio-delete-open" data-id="${escapeHtml(cardioDraft.id)}">Delete walk</button>`
+        : "";
+      return `<header class="topbar">
+          <button class="icon-btn" data-go="#/cardio" aria-label="Back">${backIcon()}</button>
+          <h1>Treadmill walk</h1>
+        </header>
+        <main class="screen">
+          <div class="eyebrow">Indoor treadmill</div>
+          ${cardioLocalNote()}
+          <div class="pr-grid cardio-summary" id="cardio-summary">${cardioSummaryCards(cardioDraft.segments)}</div>
+          <p class="hint cardio-hint">Distance is speed × hours. Averages are weighted by minutes.</p>
+          ${segments || `<div class="empty">No segments yet.</div>`}
+          <button type="button" class="add-ex" data-action="cardio-add">+ Add segment</button>
+          <label class="field-lbl" for="cardio-date">Date</label>
+          <input class="text-input" id="cardio-date" type="date" value="${escapeHtml(cardioDraft.date)}" aria-label="Date">
+          <label class="field-lbl" for="cardio-notes">Notes</label>
+          <textarea id="cardio-notes" class="text-input cardio-notes" maxlength="500" placeholder="Optional">${escapeHtml(cardioDraft.notes || "")}</textarea>
+          ${repeat}
+          ${del}
+          <button type="button" class="add-set" data-action="cardio-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save walk"}</button>
+        </main>`;
+    }
     function templateLabel(t) {
+
       return (t.exerciseNames || []).map(name => {
         const existing = findExistingExercise(name);
         return existing ? existing.name : name;
