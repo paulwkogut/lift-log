@@ -1,6 +1,6 @@
 -- Delete the signed-in account. Safe to re-run.
 -- Paste this into the Supabase SQL editor. It does not use the service role key.
--- Deleting auth.users cascades exercises, sets, settings, and templates.
+-- Deleting auth.users cascades exercises, sets, settings, templates, and cardio sessions.
 -- push_subscriptions and rest_alerts are removed explicitly when those tables exist.
 
 create or replace function public.delete_my_account()

@@ -21,6 +21,8 @@ Send feedback needs [`supabase/feedback.sql`](supabase/feedback.sql) and an Edge
 
 Push / Pull / Legs templates are included. If you ran `supabase/schema.sql` before that feature, paste [`supabase/templates.sql`](supabase/templates.sql) in the SQL editor. Until that table exists, the app still offers the three built-in workouts and keeps template edits in this browser. Set targets (default 3×10) need [`supabase/sets-tracking.sql`](supabase/sets-tracking.sql) if `templates` already existed; without it, workouts still use 3×10.
 
+Indoor treadmill walks need [`supabase/cardio.sql`](supabase/cardio.sql) if `schema.sql` was already applied. Until that table exists, walks stay on this phone and the rest of the app still works.
+
 ## Lock-screen rest alerts
 
 The on-screen rest timer works with nothing else set up. A custom rest-over line needs [`supabase/rest-message.sql`](supabase/rest-message.sql). Until that column exists, the app keeps the default message on this phone. Lock-screen alerts need the steps below. The VAPID private key is not in this repo; it was handed over with the change. If you lose it, generate a new pair, put the new private key in the secret, and replace `VAPID_PUBLIC_KEY` in `index.html`.
