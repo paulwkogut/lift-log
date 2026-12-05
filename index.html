@@ -1609,6 +1609,27 @@
     }
     .tpl-order-hint { padding: 0 2px 10px; }
     .pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; margin-bottom: 12px; }
+    .picker-sheet {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 12px);
+      max-height: calc(100dvh - var(--safe-t) - 8px);
+      overflow: hidden;
+    }
+    .picker-sheet > .pick-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      max-height: none;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    .picker-sheet > .pick-list > * { flex-shrink: 0; }
+    .picker-sheet > .grab,
+    .picker-sheet > h2,
+    .picker-sheet > .field-lbl,
+    .picker-sheet > .text-input,
+    .picker-sheet > .also-save,
+    .picker-sheet > .sheet-actions { flex-shrink: 0; }
     .pick-list button {
       text-align: left;
       min-height: 48px;
@@ -1919,8 +1940,15 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.20";
+    const APP_VERSION = "1.21";
     const RELEASE_NOTES = [
+      {
+        version: "1.21",
+        date: "December 5, 2026",
+        items: [
+          "The library list in Add exercise now shows the full list and follows your search."
+        ]
+      },
       {
         version: "1.20",
         date: "December 1, 2026",
@@ -8085,13 +8113,14 @@
         const t = templateById(modal.id);
         exclude = new Set(((t && t.exerciseNames) || []).map(n => n.toLowerCase()));
       }
+      const words = searchWords(query);
       const picks = state.exercises
         .filter(e => !exclude.has(e.name.toLowerCase()))
-        .filter(e => !query || e.name.toLowerCase().indexOf(query) !== -1)
+        .filter(e => wordsMatch(e.name, words))
         .sort((a, b) => a.name.localeCompare(b.name));
       const list = picks.map(e => `<button type="button" data-action="tpl-add-existing" data-name="${escapeHtml(e.name)}">${escapeHtml(e.name)}</button>`).join("");
       const showLib = !!(query || modal.browseOpen);
-      const libHits = showLib ? catalogMatches(query).filter(e => !exclude.has(e.name.toLowerCase())) : [];
+      const libHits = showLib ? catalogMatches(query, "picker").filter(e => !exclude.has(e.name.toLowerCase())) : [];
       const libList = showLib ? libraryMenus(libHits, {
         prefix: "pick:",
         force: !!query,
@@ -8101,7 +8130,7 @@
         ? `<label class="also-save"><input type="checkbox" id="also-save-template" ${modal.alsoSave ? "checked" : ""}><span>Also save to template</span></label>`
         : "";
       return `<div class="overlay" data-action="close-modal">
-        <div class="sheet" role="dialog" aria-modal="true" aria-label="Add exercise">
+        <div class="sheet picker-sheet" role="dialog" aria-modal="true" aria-label="Add exercise">
           <div class="grab"></div>
           <h2>Add exercise</h2>
           <label class="field-lbl" for="picker-search">Search yours and the library</label>
@@ -8236,10 +8265,29 @@
         render();
       });
     }
-    function catalogMatches(query) {
+    function searchWords(query) {
+      return String(query || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+    }
+    function wordsMatch(text, words) {
+      if (!words || !words.length) return true;
+      const tokens = String(text || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+      return words.every(word => tokens.some(token => token.indexOf(word) === 0));
+    }
+    function catalogMatches(query, mode) {
       const q = String(query || "").trim().toLowerCase();
-      return catalogList().filter(e => {
-        if (!q) return true;
+      const list = catalogList();
+      if (!q) return list.slice();
+      if (mode === "picker") {
+        // Match the start of a word. "tri" finds triceps, not hamstring or "straight" in the instructions.
+        const words = searchWords(q);
+        return list.filter(e => wordsMatch([
+          e.name,
+          e.equipment || "",
+          e.muscle || "",
+          (e.primary || []).join(" ")
+        ].join(" "), words));
+      }
+      return list.filter(e => {
         const blob = [e.name, e.equipment, e.muscle, e.level, (e.primary || []).join(" "), (e.secondary || []).join(" "), (e.steps || []).join(" ")].join(" ").toLowerCase();
         return blob.indexOf(q) !== -1;
       });
