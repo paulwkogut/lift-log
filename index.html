@@ -1961,7 +1961,7 @@
         date: "December 13, 2026",
         items: [
           "You can delete a built-in template too, including Push, Pull, and Legs. Open it, tap Edit, then Delete template, and confirm. It stays deleted after a refresh and on your other devices.",
-          "Home is shorter. Saved exercises and Add exercise sit under All exercises, which stays closed until you tap it."
+          "Home is shorter. Saved exercises and Add exercise sit under Previous exercises, which stays closed until you tap it."
         ]
       },
       {
@@ -3670,7 +3670,7 @@
           <button type="button" class="browse-lib" data-go="#/history">Workout history</button>
           ${renderBrowseLibrary("home")}
           <details class="home-fold" data-fold="exercises"${homeExercisesOpen ? " open" : ""}>
-            <summary>All exercises (${exercises.length})</summary>
+            <summary>Previous exercises (${exercises.length})</summary>
             <div class="home-fold-body">
               <div class="ex-list">${rows || `<div class="empty">No exercises yet. Add one to start logging.</div>`}</div>
               <div class="home-fold-add">
