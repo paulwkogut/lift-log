@@ -1242,14 +1242,16 @@
       color: var(--accent-2);
       font-weight: 750;
     }
-    .lib-browse {
+    .lib-browse,
+    .home-fold {
       background: var(--surface);
       border: 1px solid var(--accent);
       border-radius: 16px;
       margin: 0 0 10px;
       overflow: hidden;
     }
-    .lib-browse > summary {
+    .lib-browse > summary,
+    .home-fold > summary {
       min-height: 52px;
       padding: 14px 16px;
       display: flex;
@@ -1262,8 +1264,10 @@
       list-style: none;
       cursor: pointer;
     }
-    .lib-browse > summary::-webkit-details-marker { display: none; }
-    .lib-browse > summary::after {
+    .lib-browse > summary::-webkit-details-marker,
+    .home-fold > summary::-webkit-details-marker { display: none; }
+    .lib-browse > summary::after,
+    .home-fold > summary::after {
       content: "";
       width: 8px;
       height: 8px;
@@ -1272,8 +1276,18 @@
       border-bottom: 2px solid currentColor;
       transform: rotate(45deg) translateY(-2px);
     }
-    .lib-browse[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
-    .lib-browse-body { padding: 10px 10px 4px; }
+    .lib-browse[open] > summary::after,
+    .home-fold[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
+    .lib-browse[data-browse="home"] > summary::before,
+    .home-fold > summary::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      flex-shrink: 0;
+    }
+    .lib-browse-body,
+    .home-fold-body { padding: 10px 10px 4px; }
+    .home-fold-add { margin: 4px 0 6px; }
     .lib-entry { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
     .lib-entry .ex-row { flex: 1; min-width: 0; margin: 0; }
     .photo-row { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; flex-wrap: wrap; }
@@ -1940,8 +1954,16 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.21";
+    const APP_VERSION = "1.22";
     const RELEASE_NOTES = [
+      {
+        version: "1.22",
+        date: "December 13, 2026",
+        items: [
+          "You can delete a built-in template too, including Push, Pull, and Legs. Open it, tap Edit, then Delete template, and confirm. It stays deleted after a refresh and on your other devices.",
+          "Home is shorter. Saved exercises and Add exercise sit under Previous exercises, which stays closed until you tap it."
+        ]
+      },
       {
         version: "1.21",
         date: "December 5, 2026",
@@ -2030,6 +2052,7 @@
     let historyExtra = {};
     let historyDrafts = {};
     let homeLibOpen = false;
+    let homeExercisesOpen = false;
     let libBrowseOpen = false;
     let photoColumn = true;
     let photoUrls = {};
@@ -3646,10 +3669,15 @@
           <button type="button" class="browse-lib" data-go="#/progress">Progress</button>
           <button type="button" class="browse-lib" data-go="#/history">Workout history</button>
           ${renderBrowseLibrary("home")}
-          <div class="ex-list">${rows || `<div class="empty">No exercises yet. Add one to start logging.</div>`}</div>
-          <div class="add-ex-wrap">
-            <button class="add-ex" data-action="add-exercise">+ Add exercise</button>
-          </div>
+          <details class="home-fold" data-fold="exercises"${homeExercisesOpen ? " open" : ""}>
+            <summary>Previous exercises (${exercises.length})</summary>
+            <div class="home-fold-body">
+              <div class="ex-list">${rows || `<div class="empty">No exercises yet. Add one to start logging.</div>`}</div>
+              <div class="home-fold-add">
+                <button class="add-ex" data-action="add-exercise">+ Add exercise</button>
+              </div>
+            </div>
+          </details>
         </main>`;
     }
 
@@ -4569,6 +4597,20 @@
           </div>
         </div>`;
       }
+      if (modal.type === "delete-template") {
+        const name = modal.name || "this template";
+        return `<div class="overlay" data-action="close-modal">
+          <div class="sheet" role="dialog" aria-modal="true" aria-label="Delete template">
+            <div class="grab"></div>
+            <h2>Delete ${escapeHtml(name)}?</h2>
+            <p class="hint">This removes the template from Home. Workouts you already logged stay in History. This can't be undone.</p>
+            <div class="sheet-actions">
+              <button type="button" class="btn ghost" data-action="close-modal" ${modal.busy ? "disabled" : ""}>Cancel</button>
+              <button type="button" class="btn danger" data-action="delete-template-confirm" ${modal.busy ? "disabled" : ""}>Delete template</button>
+            </div>
+          </div>
+        </div>`;
+      }
       if (modal.type === "delete-account") {
         const phrase = modal.phrase || "";
         const ready = phrase.trim() === "DELETE" && !modal.busy;
@@ -4969,6 +5011,12 @@
           if (node.open !== was) render();
         });
       });
+      document.querySelectorAll("details.home-fold").forEach(node => {
+        node.addEventListener("toggle", () => {
+          if (node.getAttribute("data-fold") !== "exercises") return;
+          homeExercisesOpen = node.open;
+        });
+      });
       document.querySelectorAll("[data-hist-weight], [data-hist-reps]").forEach(input => {
         selectField(input);
         input.addEventListener("input", () => {
@@ -5063,6 +5111,7 @@
     }
 
     function closeModal() {
+      if (modal && modal.busy) return;
       if (modal && modal.type === "whats-new") return dismissWhatsNew();
       modal = null;
       render();
@@ -5264,7 +5313,13 @@
       if (action === "rest-default") return setDefaultRest(Number(el.getAttribute("data-dir")));
       if (action === "rest-ex") return setExerciseRest(el.getAttribute("data-name"), Number(el.getAttribute("data-dir")));
       if (action === "rest-ex-clear") return clearExerciseRest(el.getAttribute("data-name"));
-      if (action === "delete-template") return deleteTemplate(el.getAttribute("data-id"));
+      if (action === "delete-template") {
+        const t = templateById(el.getAttribute("data-id"));
+        if (!t) return;
+        modal = { type: "delete-template", id: t.id, name: t.name };
+        return render();
+      }
+      if (action === "delete-template-confirm") return deleteTemplate(modal && modal.id);
       if (action === "wo-step-w" || action === "wo-step-r") return stepWorkout(action, el);
       if (action === "wo-add-set") return addWorkoutSet(el.getAttribute("data-id"));
       if (action === "finish-workout") {
@@ -5914,6 +5969,30 @@
     function templatesSeedKey() {
       return "lift-log-templates-seeded:" + (session && session.user ? session.user.id : "");
     }
+    function removedKindsKey() {
+      return "lift-log-removed-templates:" + (session && session.user ? session.user.id : "");
+    }
+    function readRemovedKinds() {
+      if (!session || !session.user) return [];
+      try {
+        const data = JSON.parse(localStorage.getItem(removedKindsKey()) || "[]");
+        if (!Array.isArray(data)) return [];
+        return data.filter(kind => ROTATION.indexOf(kind) !== -1);
+      } catch (err) {
+        return [];
+      }
+    }
+    function rememberRemovedKind(kind) {
+      if (ROTATION.indexOf(kind) === -1 || !session || !session.user) return;
+      const kinds = readRemovedKinds();
+      if (kinds.indexOf(kind) === -1) kinds.push(kind);
+      try { localStorage.setItem(removedKindsKey(), JSON.stringify(kinds)); } catch (err) {}
+    }
+    function withoutRemovedTemplates(list) {
+      const removed = readRemovedKinds();
+      if (!removed.length) return list || [];
+      return (list || []).filter(item => !item || removed.indexOf(item.kind) === -1);
+    }
     function activeWorkoutKey() {
       return "lift-log-active-workout:" + (session && session.user ? session.user.id : "");
     }
@@ -5947,7 +6026,8 @@
       return code === "42703" || code === "PGRST204" || (msg.includes("column") && (msg.includes("does not exist") || msg.includes("could not find") || msg.includes("schema cache")));
     }
     function builtinTemplateRecords() {
-      return BUILTIN_TEMPLATES.map(t => ({
+      const removed = readRemovedKinds();
+      return BUILTIN_TEMPLATES.filter(t => removed.indexOf(t.kind) === -1).map(t => ({
         id: "local-" + t.kind,
         name: t.name,
         kind: t.kind,
@@ -5979,7 +6059,7 @@
     function useLocalTemplates() {
       templatesMode = "local";
       const cached = readTemplateCache();
-      state.templates = cached ? cached.templates : builtinTemplateRecords();
+      state.templates = withoutRemovedTemplates(cached ? cached.templates : builtinTemplateRecords());
       state.lastTemplateId = (cached && cached.lastTemplateId) || localStorage.getItem(lastTemplateKey()) || null;
       restoreActive();
     }
@@ -6042,9 +6122,35 @@
       if (!activeWorkout) localStorage.removeItem(activeWorkoutKey());
       else localStorage.setItem(activeWorkoutKey(), JSON.stringify(activeWorkout));
     }
+    async function markTemplatesSeeded() {
+      if (demoMode || !session || !session.user || !sb) {
+        try { localStorage.setItem(templatesSeedKey(), "1"); } catch (err) {}
+        return;
+      }
+      const res = await sb.from("user_settings").update({ templates_seeded: true }).eq("user_id", session.user.id);
+      if (res.error && !isMissingSchema(res.error) && !isMissingColumn(res.error)) {
+        console.warn(res.error);
+        return;
+      }
+      try { localStorage.setItem(templatesSeedKey(), "1"); } catch (err) {}
+    }
+    async function applyRemovedTemplates() {
+      const kinds = readRemovedKinds();
+      if (!kinds.length || demoMode || !session || !session.user) return true;
+      for (let i = 0; i < kinds.length; i++) {
+        const res = await sb.from("templates").delete().eq("user_id", session.user.id).eq("kind", kinds[i]);
+        if (res.error) {
+          if (isMissingSchema(res.error)) return true;
+          console.warn(res.error);
+          return false;
+        }
+      }
+      return true;
+    }
     async function loadTemplates() {
       if (demoMode) return;
       try {
+        await applyRemovedTemplates();
         let res = await sb.from("templates").select("id,name,kind,position,exercise_names,exercise_targets").order("position", { ascending: true });
         if (res.error && isMissingColumn(res.error)) {
           targetsColumn = false;
@@ -6056,19 +6162,22 @@
           return;
         }
         templatesMode = "remote";
-        let rows = res.data || [];
+        let rows = withoutRemovedTemplates(res.data || []);
         if (!rows.length && !localStorage.getItem(templatesSeedKey())) {
           const flag = await sb.from("user_settings").select("templates_seeded").maybeSingle();
           const already = !flag.error && flag.data && flag.data.templates_seeded;
           if (!already) {
             const cached = readTemplateCache();
-            const source = cached && cached.templates && cached.templates.length ? cached.templates : null;
+            // An empty saved list is intentional. Passing [] must not refill the starters.
+            const source = cached && Array.isArray(cached.templates) ? cached.templates : null;
             rows = await seedRemoteTemplates(source);
           }
         }
+        rows = withoutRemovedTemplates(rows);
         state.templates = rows.map(rowToTemplate).sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
         const lastRes = await sb.from("user_settings").select("last_template_id").maybeSingle();
         state.lastTemplateId = (lastRes.data && lastRes.data.last_template_id) || localStorage.getItem(lastTemplateKey()) || null;
+        if (state.lastTemplateId && !templateById(state.lastTemplateId)) state.lastTemplateId = null;
         cacheTemplates();
         restoreActive();
       } catch (err) {
@@ -6077,7 +6186,13 @@
       }
     }
     async function seedRemoteTemplates(source) {
-      const list = source && source.length ? source : builtinTemplateRecords();
+      const removed = readRemovedKinds();
+      const base = source == null ? builtinTemplateRecords() : source;
+      const list = (base || []).filter(t => t && removed.indexOf(t.kind) === -1);
+      if (!list.length) {
+        await markTemplatesSeeded();
+        return [];
+      }
       const idMap = {};
       const rows = list.map((t, i) => {
         const id = uid();
@@ -6115,10 +6230,50 @@
       const again = await sb.from("templates").select(againCols).order("position", { ascending: true });
       if (again.error) return [];
       if ((again.data && again.data.length) || (ins.error && ins.error.code === "23505")) {
-        localStorage.setItem(templatesSeedKey(), "1");
-        await sb.from("user_settings").update({ templates_seeded: true }).eq("user_id", session.user.id);
+        await markTemplatesSeeded();
       }
-      return again.data || [];
+      return withoutRemovedTemplates(again.data || []);
+    }
+    async function deleteTemplateRemote(t) {
+      if (demoMode || !session || !session.user) return true;
+      const id = String(t.id || "");
+      const localId = id.indexOf("local-") === 0 || id.indexOf("demo-") === 0;
+      if (!localId) {
+        const res = await sb.from("templates").delete().eq("user_id", session.user.id).eq("id", id);
+        if (res.error && !isMissingSchema(res.error)) {
+          console.warn(res.error);
+          return false;
+        }
+        if (res.error && isMissingSchema(res.error)) return true;
+      }
+      if (ROTATION.indexOf(t.kind) !== -1) {
+        const res = await sb.from("templates").delete().eq("user_id", session.user.id).eq("kind", t.kind);
+        if (res.error && !isMissingSchema(res.error)) {
+          console.warn(res.error);
+          return false;
+        }
+      }
+      return true;
+    }
+    async function syncUnseededTemplates() {
+      if (demoMode || !session || !session.user) return;
+      try { if (localStorage.getItem(templatesSeedKey())) return; } catch (err) {}
+      const existing = await sb.from("templates").select("id").limit(1);
+      if (existing.error) {
+        if (!isMissingSchema(existing.error)) console.warn(existing.error);
+        return;
+      }
+      if (existing.data && existing.data.length) {
+        await markTemplatesSeeded();
+        return;
+      }
+      const flag = await sb.from("user_settings").select("templates_seeded").maybeSingle();
+      if (flag.error && !isMissingColumn(flag.error) && !isMissingSchema(flag.error)) console.warn(flag.error);
+      if (!flag.error && flag.data && flag.data.templates_seeded) {
+        try { localStorage.setItem(templatesSeedKey(), "1"); } catch (err) {}
+        return;
+      }
+      await seedRemoteTemplates(state.templates || []);
     }
     async function saveTemplateRecord(t) {
       const paired = t.exerciseNames.map((n, i) => ({
@@ -6811,9 +6966,7 @@
         </div>
       </div>`;
       }).join("");
-      const del = t.kind === "custom"
-        ? `<button type="button" class="add-ex" data-action="delete-template" data-id="${escapeHtml(t.id)}" style="margin-top:16px;color:var(--danger)">Delete template</button>`
-        : "";
+      const del = `<button type="button" class="add-ex" data-action="delete-template" data-id="${escapeHtml(t.id)}" style="margin-top:16px;color:var(--danger)">Delete template</button>`;
       return `<header class="topbar">
           <button class="icon-btn" data-go="#/" aria-label="Back">${backIcon()}</button>
           <h1>Edit ${escapeHtml(t.name)}</h1>
@@ -7192,20 +7345,48 @@
       return addTemplateExercise(id, name);
     }
     async function deleteTemplate(id) {
-      const t = templateById(id);
-      if (!t || t.kind !== "custom") return;
-      if (templatesMode === "remote" && String(id).indexOf("local-") !== 0) {
-        const res = await sb.from("templates").delete().eq("id", id);
-        if (res.error && !isMissingSchema(res.error)) {
-          showToast(res.error.message || "Couldn't delete that template.");
-          return;
-        }
+      if (!modal || modal.type !== "delete-template" || modal.busy) return;
+      const t = templateById(id || modal.id);
+      if (!t) {
+        modal = null;
+        render();
+        return;
       }
-      state.templates = state.templates.filter(item => item.id !== id);
-      if (state.lastTemplateId === id) state.lastTemplateId = null;
-      cacheTemplates();
-      showToast("Template deleted");
-      go("#/");
+      modal.busy = true;
+      render();
+      const builtin = ROTATION.indexOf(t.kind) !== -1;
+      try {
+        if (!demoMode) {
+          if (builtin) rememberRemovedKind(t.kind);
+          const remoteOk = await deleteTemplateRemote(t);
+          if (!remoteOk && !builtin) {
+            modal.busy = false;
+            showToast("Couldn't delete that template.");
+            return;
+          }
+        }
+        state.templates = (state.templates || []).filter(item => item.id !== t.id);
+        if (state.lastTemplateId === t.id) {
+          state.lastTemplateId = null;
+          try { localStorage.removeItem(lastTemplateKey()); } catch (err) {}
+        }
+        cacheTemplates();
+        if (!demoMode) {
+          if (!state.templates.length) await markTemplatesSeeded();
+          else await syncUnseededTemplates();
+          const localId = String(t.id).indexOf("local-") === 0 || String(t.id).indexOf("demo-") === 0;
+          if (!localId && session && session.user) {
+            const res = await sb.from("user_settings").update({ last_template_id: null }).eq("user_id", session.user.id).eq("last_template_id", t.id);
+            if (res.error && !isMissingSchema(res.error) && !isMissingColumn(res.error)) console.warn(res.error);
+          }
+        }
+        modal = null;
+        showToast("Template deleted");
+        go("#/");
+      } catch (err) {
+        if (modal && modal.type === "delete-template") modal.busy = false;
+        showToast((err && err.message) || "Couldn't delete that template.");
+      }
     }
 
 
