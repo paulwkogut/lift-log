@@ -1132,6 +1132,53 @@
     }
     .target-val { min-width: 22px; text-align: center; font-weight: 750; font-variant-numeric: tabular-nums; }
     .wo-progress { color: var(--muted); font-size: 13px; font-weight: 700; margin: 0 0 12px; }
+    .date-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 64px;
+      margin: 0 0 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      text-align: left;
+      color: var(--text);
+    }
+    .date-row:active { background: var(--surface-2); }
+    .date-row .k {
+      display: block;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 750;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .date-row .v {
+      display: block;
+      margin-top: 2px;
+      font-size: 16px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+    }
+    .date-row .change {
+      flex-shrink: 0;
+      color: var(--accent-2);
+      font-size: 15px;
+      font-weight: 750;
+    }
+    .field-error {
+      color: var(--danger);
+      font-size: 13px;
+      line-height: 1.4;
+      margin: -6px 2px 12px;
+    }
+    input[type="date"].text-input {
+      min-height: 52px;
+      color-scheme: inherit;
+    }
     .set-plan {
       display: flex;
       align-items: center;
@@ -2042,8 +2089,16 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.23";
+    const APP_VERSION = "1.24";
     const RELEASE_NOTES = [
+      {
+        version: "1.24",
+        date: "December 17, 2026",
+        items: [
+          "Open a workout in History, or the one you're logging, and tap Change date.",
+          "Every set moves to the day you pick. The time of each set stays the same, and sets already on that day stay put. The change syncs to your other devices."
+        ]
+      },
       {
         version: "1.23",
         date: "December 15, 2026",
@@ -2162,6 +2217,7 @@
     let editingSetId = "";
     let editingDraft = null;
     let focusLoggedId = "";
+    let focusWorkoutDate = false;
     let templateDrag = null;
     let demoMode = false;
     let demoBackup = null;
@@ -2635,6 +2691,14 @@
         unit: unit()
       }).eq("id", id);
       if (res.error) throw asError(res.error, "Couldn't update that set.");
+    }
+
+    async function persistSetPerformedAt(id, createdAt) {
+      if (demoMode) return;
+      const res = await sb.from("sets").update({
+        performed_at: new Date(createdAt).toISOString()
+      }).eq("id", id);
+      if (res.error) throw asError(res.error, "Couldn't change that date.");
     }
 
     async function persistSetDelete(id) {
@@ -3436,6 +3500,7 @@
       if (!activeWorkout || !activeWorkout.templateId) return;
       rememberDayTemplate(todayKey(activeWorkout.startedAt || Date.now()), activeWorkout.templateId);
       rememberDayTemplate(todayKey(Date.now()), activeWorkout.templateId);
+      if (validDay(activeWorkout.dateKey)) rememberDayTemplate(activeWorkout.dateKey, activeWorkout.templateId);
     }
     function templateForHistoryDay(day) {
       if (!day) return null;
@@ -3477,6 +3542,212 @@
         return last;
       }
       return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1, 12, 0, 0, 0).getTime();
+    }
+    function setsOnDate(dateKey) {
+      if (!dateKey) return [];
+      return state.sets.filter(s => todayKey(s.createdAt) === dateKey);
+    }
+    function acceptableWorkoutDate(key) {
+      if (!validDay(key)) return false;
+      const year = Number(String(key).slice(0, 4));
+      return year >= 2000 && year <= 2100;
+    }
+    function formatDayLong(key) {
+      if (!validDay(key)) return "";
+      const parts = key.split("-").map(Number);
+      const date = new Date(parts[0], parts[1] - 1, parts[2]);
+      const full = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+      const short = formatDay(key);
+      if (short === full) return full;
+      return short + " · " + full;
+    }
+    function workoutDateKey() {
+      if (activeWorkout && validDay(activeWorkout.dateKey)) return activeWorkout.dateKey;
+      if (activeWorkout && activeWorkout.startedAt) return todayKey(activeWorkout.startedAt);
+      return todayKey(Date.now());
+    }
+    function stampOnDate(ts, dateKey) {
+      const parts = String(dateKey).split("-").map(Number);
+      const src = new Date(ts);
+      return new Date(parts[0], parts[1] - 1, parts[2], src.getHours(), src.getMinutes(), src.getSeconds(), src.getMilliseconds()).getTime();
+    }
+    function endOfDate(dateKey) {
+      const parts = String(dateKey).split("-").map(Number);
+      return new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999).getTime();
+    }
+    function placeStamp(ts, dateKey, taken) {
+      let next = ts;
+      let guard = 0;
+      while (taken.has(next) && guard < 5000) {
+        next += 1;
+        guard += 1;
+      }
+      if (todayKey(next) !== dateKey) {
+        next = endOfDate(dateKey);
+        guard = 0;
+        while (taken.has(next) && todayKey(next) === dateKey && guard < 5000) {
+          next -= 1;
+          guard += 1;
+        }
+      }
+      return next;
+    }
+    function stampsForMove(sets, dateKey) {
+      const taken = new Set();
+      state.sets.forEach(s => {
+        if (todayKey(s.createdAt) === dateKey) taken.add(s.createdAt);
+      });
+      const ordered = sets.slice().sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return ordered.map(s => {
+        const createdAt = placeStamp(stampOnDate(s.createdAt, dateKey), dateKey, taken);
+        taken.add(createdAt);
+        return { id: s.id, createdAt, prev: s.createdAt };
+      });
+    }
+    function dateMoveNote(from, to) {
+      const moving = setsOnDate(from);
+      const liveEmpty = !moving.length && activeWorkout && workoutDateKey() === from;
+      if (liveEmpty) {
+        if (!to) return "Pick a date. Sets you log will use it. Nothing is saved until you tap Save.";
+        if (!acceptableWorkoutDate(to)) return "Pick a real date.";
+        if (to === from) return "This workout is already on " + formatDay(from) + ".";
+        const dest = setsOnDate(to).length;
+        let msg = "Sets you log will be saved on " + formatDay(to) + ".";
+        if (dest) msg += dest === 1 ? " 1 set already on that day stays." : " " + dest + " sets already on that day stay.";
+        return msg;
+      }
+      const noun = moving.length === 1 ? "1 set" : moving.length + " sets";
+      if (!to) return "Pick a date. " + noun + " stay here until you tap Save.";
+      if (!acceptableWorkoutDate(to)) return "Pick a real date.";
+      if (to === from) return "This workout is already on " + formatDay(from) + ".";
+      const dest = setsOnDate(to).length;
+      let msg = noun + " move to " + formatDay(to) + ". The time of each set stays the same.";
+      if (dest) msg += dest === 1 ? " 1 set already on that day stays." : " " + dest + " sets already on that day stay.";
+      return msg;
+    }
+    function workoutDateButton(date) {
+      if (!validDay(date)) return "";
+      return `<button type="button" class="date-row" data-action="workout-date-open" data-date="${escapeHtml(date)}">
+        <span>
+          <span class="k">Workout date</span>
+          <span class="v">${escapeHtml(formatDayLong(date))}</span>
+        </span>
+        <span class="change">Change</span>
+      </button>`;
+    }
+    function sessionIdsOn(dateKey) {
+      if (!activeWorkout) return [];
+      const ids = new Set(Array.isArray(activeWorkout.setIds) ? activeWorkout.setIds : []);
+      state.sets.forEach(s => {
+        if (s.createdAt >= activeWorkout.startedAt && todayKey(s.createdAt) === dateKey) ids.add(s.id);
+      });
+      return Array.from(ids);
+    }
+    function rekeyHistoryDate(from, to) {
+      if (historyExtra[from]) {
+        const extra = historyExtra[from];
+        delete historyExtra[from];
+        if (!historyExtra[to]) historyExtra[to] = [];
+        extra.forEach(id => {
+          if (historyExtra[to].indexOf(id) === -1) historyExtra[to].push(id);
+        });
+      }
+      const prefix = from + ":";
+      Object.keys(historyDrafts).forEach(key => {
+        if (key.indexOf(prefix) !== 0) return;
+        const nextKey = to + key.slice(from.length);
+        if (!historyDrafts[nextKey]) historyDrafts[nextKey] = historyDrafts[key];
+        delete historyDrafts[key];
+      });
+      if (historyFocus === from) historyFocus = to;
+    }
+    function moveDayTemplate(from, to, carriedId) {
+      if (demoMode || !from || !to || from === to) return;
+      const user = session && session.user ? session.user.id : "";
+      if (!user) return;
+      const all = dayTemplateStore();
+      if (!all[user]) all[user] = {};
+      const map = all[user];
+      const incoming = map[from] || carriedId || "";
+      if (map[from]) delete map[from];
+      if (incoming && !map[to]) map[to] = incoming;
+      try { localStorage.setItem("lift-log-day-template-v1", JSON.stringify(all)); } catch (err) {}
+    }
+    function revealHistoryDate(date) {
+      const days = workoutHistory();
+      const index = days.findIndex(item => item.date === date);
+      if (index >= 0 && historyShown < index + 1) historyShown = index + 1;
+    }
+    async function saveWorkoutDate() {
+      if (!modal || modal.type !== "workout-date" || modal.busy) return;
+      const input = document.getElementById("workout-date");
+      const from = modal.from;
+      const to = String((input && input.value) || modal.value || "").trim();
+      modal.value = to;
+      if (!to) {
+        modal.error = "Pick a date.";
+        render();
+        return;
+      }
+      if (!acceptableWorkoutDate(to)) {
+        modal.error = "That date isn't valid.";
+        render();
+        return;
+      }
+      if (to === from) {
+        modal.error = "This workout is already on that date.";
+        render();
+        return;
+      }
+      const moving = setsOnDate(from);
+      const live = !!(activeWorkout && workoutDateKey() === from);
+      if (!moving.length && !live) {
+        modal.error = "No sets on that day.";
+        render();
+        return;
+      }
+      const updates = stampsForMove(moving, to);
+      const nextIds = live ? sessionIdsOn(from) : null;
+      const carried = live && activeWorkout && activeWorkout.templateId ? activeWorkout.templateId : "";
+      modal.busy = true;
+      render();
+      const done = [];
+      try {
+        for (let i = 0; i < updates.length; i++) {
+          await persistSetPerformedAt(updates[i].id, updates[i].createdAt);
+          done.push(updates[i]);
+        }
+      } catch (err) {
+        for (let i = 0; i < done.length; i++) {
+          try { await persistSetPerformedAt(done[i].id, done[i].prev); } catch (ignore) {}
+        }
+        if (modal && modal.type === "workout-date") {
+          modal.busy = false;
+          modal.error = (err && err.message) || "Couldn't change that date.";
+        }
+        render();
+        if (done.length) loadAccount();
+        return;
+      }
+      const byId = new Map(updates.map(u => [u.id, u.createdAt]));
+      state.sets.forEach(s => {
+        if (byId.has(s.id)) s.createdAt = byId.get(s.id);
+      });
+      rekeyHistoryDate(from, to);
+      moveDayTemplate(from, to, carried);
+      if (live && activeWorkout) {
+        activeWorkout.setIds = nextIds || [];
+        activeWorkout.dateKey = to;
+        persistActive();
+      }
+      modal = null;
+      revealHistoryDate(to);
+      const onHistory = route.name === "history" && route.id === from;
+      toastMsg = "Date changed";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastMsg = ""; render(); }, 1800);
+      if (onHistory) go("#/history/" + to);
+      else render();
     }
     function historyExerciseIds(day) {
       const extra = (historyExtra[day.date] || []).filter(id => day.exerciseIds.indexOf(id) === -1 && exerciseById(id));
@@ -3539,6 +3810,7 @@
           <main class="screen">
             ${day.templateName ? `<div class="eyebrow">${escapeHtml(day.templateName)}</div>` : ""}
             <p class="wo-progress">${escapeHtml(bits.join(" · "))}</p>
+            ${workoutDateButton(day.date)}
             ${template ? `<p class="hint">Adding an exercise also adds it to ${escapeHtml(template.name)}.</p>` : ""}
             ${blocks}
             <button type="button" class="add-ex" data-action="history-add-open" data-date="${escapeHtml(day.date)}">+ Add exercise</button>
@@ -4698,6 +4970,28 @@
           </div>
         </div>`;
       }
+      if (modal.type === "workout-date") {
+        const from = modal.from || "";
+        const value = modal.value || "";
+        const note = dateMoveNote(from, value);
+        const err = modal.error
+          ? `<p class="field-error" id="workout-date-error">${escapeHtml(modal.error)}</p>`
+          : `<p class="field-error" id="workout-date-error" hidden></p>`;
+        return `<div class="overlay" data-action="close-modal">
+          <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="workout-date-title">
+            <div class="grab"></div>
+            <h2 id="workout-date-title">Change date</h2>
+            <p class="hint" id="workout-date-note">${escapeHtml(note)}</p>
+            <label class="field-lbl" for="workout-date">New date</label>
+            <input class="text-input" id="workout-date" type="date" min="2000-01-01" max="2100-12-31" value="${escapeHtml(value)}" aria-label="New workout date" ${modal.busy ? "disabled" : ""}>
+            ${err}
+            <div class="sheet-actions">
+              <button type="button" class="btn ghost" data-action="close-modal" ${modal.busy ? "disabled" : ""}>Cancel</button>
+              <button type="button" class="btn primary" data-action="workout-date-save" ${modal.busy ? "disabled" : ""}>${modal.busy ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        </div>`;
+      }
       if (modal.type === "delete-workout") {
         const n = modal.count || 0;
         return `<div class="overlay" data-action="close-modal">
@@ -5167,6 +5461,24 @@
         });
       });
 
+      const workoutDate = document.getElementById("workout-date");
+      if (workoutDate && modal && modal.type === "workout-date") {
+        workoutDate.addEventListener("input", () => {
+          modal.value = workoutDate.value;
+          modal.error = "";
+          const err = document.getElementById("workout-date-error");
+          if (err) {
+            err.textContent = "";
+            err.hidden = true;
+          }
+          const note = document.getElementById("workout-date-note");
+          if (note) note.textContent = dateMoveNote(modal.from, workoutDate.value);
+        });
+        if (focusWorkoutDate) {
+          focusWorkoutDate = false;
+          workoutDate.focus();
+        }
+      }
       const cardioDate = document.getElementById("cardio-date");
       const cardioNotes = document.getElementById("cardio-notes");
       if (cardioDate && cardioDraft) {
@@ -5463,6 +5775,14 @@
       if (action === "history-more") { historyShown += 12; render(); return; }
       if (action === "cal-month") return shiftHistoryMonth(Number(el.getAttribute("data-dir")));
       if (action === "cal-day") return openHistoryDay(el.getAttribute("data-date"));
+      if (action === "workout-date-open") {
+        const date = el.getAttribute("data-date") || "";
+        if (!validDay(date)) return;
+        modal = { type: "workout-date", from: date, value: date, error: "" };
+        focusWorkoutDate = true;
+        return render();
+      }
+      if (action === "workout-date-save") return saveWorkoutDate();
       if (action === "history-delete-open") {
         const day = workoutHistory().find(item => item.date === el.getAttribute("data-date"));
         modal = { type: "delete-workout", date: el.getAttribute("data-date"), count: day ? day.sets.length : 0 };
@@ -5806,7 +6126,9 @@
     async function deleteSet(id) {
       if (saving) return;
       const backup = state.sets.slice();
+      const backupIds = activeWorkout && Array.isArray(activeWorkout.setIds) ? activeWorkout.setIds.slice() : null;
       state.sets = state.sets.filter(s => s.id !== id);
+      detachSessionSet(id);
       if (editingSetId === id) {
         editingSetId = "";
         editingDraft = null;
@@ -5818,6 +6140,10 @@
         showToast("Set deleted");
       } catch (err) {
         state.sets = backup;
+        if (activeWorkout && backupIds) {
+          activeWorkout.setIds = backupIds;
+          persistActive();
+        }
         toastError(err, "Couldn't delete that set.");
       } finally {
         saving = false;
@@ -7046,6 +7372,7 @@
         </header>
         <main class="screen">
           <div class="wo-progress">${escapeHtml(progress.label)}</div>
+          ${workoutDateButton(workoutDateKey())}
           ${blocks || `<div class="empty">No exercises left in this workout.</div>`}
           <button type="button" class="add-ex" data-action="wo-add-open" style="margin-top:4px">+ Add exercise</button>
           <div class="finish-bar">
@@ -7117,7 +7444,7 @@
     function ensureWorkoutDraft(exId) {
       const existing = workoutDrafts[exId];
       if (existing && existing.weight !== "" && existing.reps !== "") return;
-      const prior = setsFor(exId).filter(s => !activeWorkout || s.createdAt < activeWorkout.startedAt);
+      const prior = setsFor(exId).filter(s => !activeWorkout || (s.createdAt < activeWorkout.startedAt && !isSessionSet(s)));
       const last = prior.length ? prior[prior.length - 1] : null;
       workoutDrafts[exId] = last
         ? { weight: fmtWeight(last.weightLbs, false), reps: String(last.reps) }
@@ -7159,10 +7486,11 @@
         exerciseId: exId,
         weightLbs: toLbs(w),
         reps: r,
-        createdAt: Date.now()
+        createdAt: timestampForLoggedSet()
       };
       saving = true;
       state.sets.push(row);
+      attachSessionSet(row);
       workoutDrafts[exId] = { weight: String(w), reps: String(r) };
       try {
         await persistSetInsert(row, w);
@@ -7173,6 +7501,7 @@
         showToast("Set logged");
       } catch (err) {
         state.sets = state.sets.filter(s => s.id !== row.id);
+        detachSessionSet(row.id);
         showToast(err.message || "Couldn't log that set.");
       } finally {
         saving = false;
@@ -7523,13 +7852,39 @@
       if (Array.isArray(activeWorkout.items) && activeWorkout.items.length) return activeWorkout.items;
       return (activeWorkout.exerciseIds || []).map(id => ({ exerciseId: id, sets: 3, reps: 10, extra: 0 }));
     }
+    function isSessionSet(set) {
+      if (!activeWorkout || !set) return false;
+      const ids = activeWorkout.setIds;
+      if (Array.isArray(ids) && ids.indexOf(set.id) !== -1) return true;
+      if (validDay(activeWorkout.dateKey) && activeWorkout.dateKey !== todayKey(activeWorkout.startedAt || Date.now())) return false;
+      return set.createdAt >= activeWorkout.startedAt;
+    }
+    function timestampForLoggedSet() {
+      const now = Date.now();
+      const day = workoutDateKey();
+      if (day === todayKey(now)) return now;
+      const taken = new Set(state.sets.map(s => s.createdAt));
+      return placeStamp(stampOnDate(now, day), day, taken);
+    }
+    function attachSessionSet(row) {
+      if (!activeWorkout || !row) return;
+      if (!validDay(activeWorkout.dateKey) || activeWorkout.dateKey === todayKey(activeWorkout.startedAt || Date.now())) return;
+      if (!Array.isArray(activeWorkout.setIds)) activeWorkout.setIds = [];
+      if (activeWorkout.setIds.indexOf(row.id) === -1) activeWorkout.setIds.push(row.id);
+      persistActive();
+    }
+    function detachSessionSet(id) {
+      if (!activeWorkout || !Array.isArray(activeWorkout.setIds) || activeWorkout.setIds.indexOf(id) === -1) return;
+      activeWorkout.setIds = activeWorkout.setIds.filter(x => x !== id);
+      persistActive();
+    }
     function sessionSetsFor(exId) {
       if (!activeWorkout) return [];
-      return setsFor(exId).filter(s => s.createdAt >= activeWorkout.startedAt);
+      return setsFor(exId).filter(isSessionSet);
     }
     function lastSessionSets(exId) {
       if (!activeWorkout) return [];
-      const prior = setsFor(exId).filter(s => s.createdAt < activeWorkout.startedAt);
+      const prior = setsFor(exId).filter(s => s.createdAt < activeWorkout.startedAt && !isSessionSet(s));
       if (!prior.length) return [];
       const day = todayKey(prior[prior.length - 1].createdAt);
       return prior.filter(s => todayKey(s.createdAt) === day);
@@ -8333,10 +8688,11 @@
         exerciseId: exId,
         weightLbs: toLbs(w),
         reps: r,
-        createdAt: Date.now()
+        createdAt: timestampForLoggedSet()
       };
       saving = true;
       state.sets.push(row);
+      attachSessionSet(row);
       try {
         await persistSetInsert(row, w);
         saving = false;
@@ -8346,6 +8702,7 @@
         showToast("Set " + (index + 1) + " logged");
       } catch (err) {
         state.sets = state.sets.filter(s => s.id !== row.id);
+        detachSessionSet(row.id);
         showToast(err.message || "Couldn't log that set.");
       } finally {
         saving = false;
