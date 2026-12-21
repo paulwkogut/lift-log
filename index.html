@@ -1682,7 +1682,54 @@
       color: var(--accent-ink);
       font-weight: 800;
     }
+    .combine-templates { margin: 4px 0 8px; }
     .new-template { margin: 4px 0 18px; }
+    .combine-list { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; max-height: 52vh; overflow: auto; }
+    .combine-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      min-height: 56px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      text-align: left;
+    }
+    .combine-row.on {
+      border-color: var(--accent);
+      background: var(--accent-dim);
+    }
+    .combine-ord {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .combine-row.on .combine-ord {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .combine-meta { flex: 1; min-width: 0; }
+    .combine-meta .nm { display: block; font-weight: 750; font-size: 16px; letter-spacing: -0.02em; }
+    .combine-meta .sub {
+      display: block;
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wo-add-row { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
     .wo-block {
       background: var(--surface);
       border: 1px solid var(--line);
@@ -2089,8 +2136,16 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.24";
+    const APP_VERSION = "1.25";
     const RELEASE_NOTES = [
+      {
+        version: "1.25",
+        date: "December 21, 2026",
+        items: [
+          "On Home, tap Combine templates, pick two or more, and start one workout. Exercises that show up in more than one template are listed once.",
+          "During a workout, tap Add template to bring in another template's exercises. Your saved templates stay as they are."
+        ]
+      },
       {
         version: "1.24",
         date: "December 17, 2026",
@@ -3420,10 +3475,36 @@
       const m = mins % 60;
       return m ? h + "h " + m + "m" : h + "h";
     }
+    const COMBINED_DAY_PREFIX = "combined:";
+    function isCombinedDayValue(value) {
+      return String(value || "").indexOf(COMBINED_DAY_PREFIX) === 0;
+    }
+    function combinedDayName(value) {
+      return isCombinedDayValue(value) ? String(value).slice(COMBINED_DAY_PREFIX.length) : "";
+    }
+    function isCombinedWorkout(workout) {
+      const w = workout || activeWorkout;
+      if (!w) return false;
+      if (w.combined) return true;
+      return Array.isArray(w.templateIds) && w.templateIds.length > 1;
+    }
+    function combinedTitle(templates) {
+      return (templates || []).map(t => t && t.name).filter(Boolean).join(" + ");
+    }
+    function workoutLinkedTemplate() {
+      if (!activeWorkout || isCombinedWorkout()) return null;
+      return activeWorkout.templateId ? templateById(activeWorkout.templateId) : null;
+    }
+    function historyLeavesTemplatesAlone(day) {
+      if (!day) return false;
+      if (isCombinedDayValue(savedDayTemplate(day.date))) return true;
+      if (activeWorkout && isCombinedWorkout() && workoutDateKey() === day.date) return true;
+      return false;
+    }
     function templateNameForDay(date, sets) {
       if (!activeWorkout || !activeWorkout.name || !activeWorkout.startedAt) return "";
-      if (todayKey(activeWorkout.startedAt) !== date) return "";
-      if (!sets.length || sets.some(s => s.createdAt < activeWorkout.startedAt)) return "";
+      if (todayKey(activeWorkout.startedAt) !== date && !(validDay(activeWorkout.dateKey) && activeWorkout.dateKey === date)) return "";
+      if (!sets.length || sets.some(s => s.createdAt < activeWorkout.startedAt && !(Array.isArray(activeWorkout.setIds) && activeWorkout.setIds.indexOf(s.id) !== -1))) return "";
       return activeWorkout.name;
     }
     function workoutHistory() {
@@ -3444,7 +3525,7 @@
           exerciseIds,
           volume,
           duration: formatDuration(ordered),
-          templateName: templateNameForDay(date, ordered) || ((templateForHistoryDay({ date: date, exerciseIds: exerciseIds }) || {}).name || "")
+          templateName: historyWorkoutName(date, ordered, exerciseIds)
         };
       }).sort((a, b) => a.date < b.date ? 1 : -1);
     }
@@ -3497,16 +3578,30 @@
       try { localStorage.setItem("lift-log-day-template-v1", JSON.stringify(all)); } catch (err) {}
     }
     function noteWorkoutTemplate() {
-      if (!activeWorkout || !activeWorkout.templateId) return;
-      rememberDayTemplate(todayKey(activeWorkout.startedAt || Date.now()), activeWorkout.templateId);
-      rememberDayTemplate(todayKey(Date.now()), activeWorkout.templateId);
-      if (validDay(activeWorkout.dateKey)) rememberDayTemplate(activeWorkout.dateKey, activeWorkout.templateId);
+      if (!activeWorkout) return;
+      const dates = [todayKey(activeWorkout.startedAt || Date.now()), todayKey(Date.now())];
+      if (validDay(activeWorkout.dateKey)) dates.push(activeWorkout.dateKey);
+      if (isCombinedWorkout()) {
+        const marker = COMBINED_DAY_PREFIX + (activeWorkout.name || "Combined");
+        dates.forEach(date => rememberDayTemplate(date, marker));
+        return;
+      }
+      if (!activeWorkout.templateId) return;
+      dates.forEach(date => rememberDayTemplate(date, activeWorkout.templateId));
+    }
+    function historyWorkoutName(date, sets, exerciseIds) {
+      const live = templateNameForDay(date, sets);
+      if (live) return live;
+      const saved = savedDayTemplate(date);
+      if (isCombinedDayValue(saved)) return combinedDayName(saved);
+      return ((templateForHistoryDay({ date: date, exerciseIds: exerciseIds }) || {}).name || "");
     }
     function templateForHistoryDay(day) {
       if (!day) return null;
+      if (historyLeavesTemplatesAlone(day)) return null;
       const savedId = savedDayTemplate(day.date);
       if (savedId && templateById(savedId)) return templateById(savedId);
-      if (activeWorkout && activeWorkout.templateId && todayKey(activeWorkout.startedAt) === day.date && templateById(activeWorkout.templateId)) {
+      if (activeWorkout && activeWorkout.templateId && !isCombinedWorkout() && todayKey(activeWorkout.startedAt) === day.date && templateById(activeWorkout.templateId)) {
         return templateById(activeWorkout.templateId);
       }
       const names = (day.exerciseIds || []).map(id => {
@@ -3708,7 +3803,9 @@
       }
       const updates = stampsForMove(moving, to);
       const nextIds = live ? sessionIdsOn(from) : null;
-      const carried = live && activeWorkout && activeWorkout.templateId ? activeWorkout.templateId : "";
+      const carried = live && activeWorkout
+        ? (isCombinedWorkout() ? COMBINED_DAY_PREFIX + (activeWorkout.name || "Combined") : (activeWorkout.templateId || ""))
+        : "";
       modal.busy = true;
       render();
       const done = [];
@@ -3891,7 +3988,7 @@
       try {
         const ex = await ensureExercise(clean, true);
         if (!existed) created = ex;
-        const template = templateForHistoryDay(day);
+        const template = historyLeavesTemplatesAlone(day) ? null : templateForHistoryDay(day);
         let addedToTemplate = false;
         if (template && !(template.exerciseNames || []).some(n => String(n).toLowerCase() === ex.name.toLowerCase())) {
           const prevNames = template.exerciseNames.slice();
@@ -5056,6 +5153,8 @@
           </div>
         </div>`;
       }
+      if (modal.type === "combine-templates") return renderCombinePicker();
+      if (modal.type === "add-workout-template") return renderAddTemplatePicker();
       if (modal.type === "new-template") {
         return `<div class="overlay" data-action="close-modal">
           <div class="sheet" role="dialog" aria-modal="true" aria-label="New template">
@@ -5695,6 +5794,19 @@
       if (action === "import-json") return chooseImportFile();
       if (action === "do-import") return doImport();
       if (action === "start-template") return startTemplate(el.getAttribute("data-id"));
+      if (action === "combine-open") {
+        if ((state.templates || []).length < 2) { showToast("Save at least two templates first"); return; }
+        modal = { type: "combine-templates", selected: [] };
+        return render();
+      }
+      if (action === "combine-toggle") return toggleCombineTemplate(el.getAttribute("data-id"));
+      if (action === "combine-start") return startCombinedTemplates();
+      if (action === "wo-add-template-open") {
+        if (!activeWorkout) return go("#/");
+        modal = { type: "add-workout-template" };
+        return render();
+      }
+      if (action === "wo-add-template") return addTemplateToActiveWorkout(el.getAttribute("data-id"));
       if (action === "resume-workout") return go("#/workout");
       if (action === "edit-template") return go("#/template/" + encodeURIComponent(el.getAttribute("data-id")));
       if (action === "new-template") {
@@ -6566,6 +6678,9 @@
           item.extra = clampTarget(item.extra, 0, 30, 0);
           item.skipped = !!item.skipped;
         });
+        if (!Array.isArray(data.templateIds)) data.templateIds = data.templateId ? [data.templateId] : [];
+        data.combined = !!data.combined || data.templateIds.length > 1;
+        if (data.combined) data.templateId = null;
         activeWorkout = data;
       } catch {
         activeWorkout = null;
@@ -7349,9 +7464,13 @@
       const resume = activeWorkout
         ? `<button type="button" class="resume-bar" data-action="resume-workout">Resume ${escapeHtml(activeWorkout.name)}</button>`
         : "";
+      const combine = templates.length >= 2
+        ? `<button type="button" class="add-ex combine-templates" data-action="combine-open">Combine templates</button>`
+        : "";
       return `<div class="eyebrow">Start workout</div>
         ${resume}
         <div class="wo-list">${cards || `<div class="empty">No templates yet.</div>`}</div>
+        ${combine}
         <button type="button" class="add-ex new-template" data-action="new-template">+ New template</button>`;
     }
     function renderWorkout() {
@@ -7373,8 +7492,12 @@
         <main class="screen">
           <div class="wo-progress">${escapeHtml(progress.label)}</div>
           ${workoutDateButton(workoutDateKey())}
+          ${isCombinedWorkout() ? `<p class="hint">This workout combines templates. Adding or skipping exercises won't change your saved templates.</p>` : ""}
           ${blocks || `<div class="empty">No exercises left in this workout.</div>`}
-          <button type="button" class="add-ex" data-action="wo-add-open" style="margin-top:4px">+ Add exercise</button>
+          <div class="wo-add-row">
+            <button type="button" class="add-ex" data-action="wo-add-open">+ Add exercise</button>
+            <button type="button" class="add-ex" data-action="wo-add-template-open">+ Add template</button>
+          </div>
           <div class="finish-bar">
             <button type="button" class="add-set" data-action="finish-workout">Finish workout</button>
           </div>
@@ -7533,6 +7656,8 @@
         }
         activeWorkout = {
           templateId: t.id,
+          templateIds: [t.id],
+          combined: false,
           name: t.name,
           kind: t.kind,
           exerciseIds,
@@ -7553,15 +7678,196 @@
       screenLockHold = false;
       syncScreenLock();
     }
+    function toggleCombineTemplate(id) {
+      if (!modal || modal.type !== "combine-templates" || !id) return;
+      const selected = Array.isArray(modal.selected) ? modal.selected.slice() : [];
+      const idx = selected.indexOf(id);
+      if (idx === -1) selected.push(id);
+      else selected.splice(idx, 1);
+      modal.selected = selected;
+      render();
+    }
+    async function itemsFromTemplates(templates) {
+      const exerciseIds = [];
+      const items = [];
+      const seen = new Set();
+      for (let tIndex = 0; tIndex < templates.length; tIndex++) {
+        const t = templates[tIndex];
+        ensureTargets(t);
+        for (let i = 0; i < t.exerciseNames.length; i++) {
+          const ex = await ensureExercise(t.exerciseNames[i]);
+          if (seen.has(ex.id)) continue;
+          seen.add(ex.id);
+          exerciseIds.push(ex.id);
+          items.push({
+            exerciseId: ex.id,
+            sets: t.targets[i].sets,
+            reps: t.targets[i].reps,
+            extra: 0
+          });
+        }
+      }
+      return { exerciseIds, items };
+    }
+    async function startCombinedTemplates() {
+      if (saving) return;
+      const ids = modal && modal.type === "combine-templates" && Array.isArray(modal.selected) ? modal.selected.slice() : [];
+      const templates = ids.map(templateById).filter(Boolean);
+      if (templates.length < 2) { showToast("Pick at least two templates"); return; }
+      primeScreenLock();
+      saving = true;
+      try {
+        const built = await itemsFromTemplates(templates);
+        if (!built.items.length) {
+          saving = false;
+          showToast("Those templates have no exercises");
+          screenLockHold = false;
+          syncScreenLock();
+          return;
+        }
+        activeWorkout = {
+          templateId: null,
+          templateIds: templates.map(t => t.id),
+          combined: true,
+          name: combinedTitle(templates),
+          kind: "combined",
+          exerciseIds: built.exerciseIds,
+          items: built.items,
+          startedAt: Date.now()
+        };
+        workoutDrafts = {};
+        planDrafts = {};
+        editingSetId = "";
+        editingDraft = null;
+        persistActive();
+        modal = null;
+        saving = false;
+        go("#/workout");
+      } catch (err) {
+        saving = false;
+        showToast(err.message || "Couldn't start that workout.");
+      }
+      screenLockHold = false;
+      syncScreenLock();
+    }
+    async function addTemplateToActiveWorkout(id) {
+      if (saving || !activeWorkout) return;
+      const t = templateById(id);
+      if (!t) return;
+      if (!(t.exerciseNames || []).length) { showToast("Add an exercise to this template first"); return; }
+      saving = true;
+      try {
+        ensureTargets(t);
+        const items = workoutItems();
+        if (!activeWorkout.items) activeWorkout.items = items.slice();
+        const existing = new Set(activeWorkout.items.map(item => item.exerciseId));
+        let added = 0;
+        for (let i = 0; i < t.exerciseNames.length; i++) {
+          const ex = await ensureExercise(t.exerciseNames[i]);
+          if (existing.has(ex.id)) continue;
+          existing.add(ex.id);
+          activeWorkout.items.push({
+            exerciseId: ex.id,
+            sets: t.targets[i].sets,
+            reps: t.targets[i].reps,
+            extra: 0
+          });
+          added += 1;
+        }
+        activeWorkout.exerciseIds = activeWorkout.items.map(item => item.exerciseId);
+        const ids = Array.isArray(activeWorkout.templateIds) && activeWorkout.templateIds.length
+          ? activeWorkout.templateIds.slice()
+          : (activeWorkout.templateId ? [activeWorkout.templateId] : []);
+        const already = ids.indexOf(t.id) !== -1;
+        if (!already) ids.push(t.id);
+        const names = ids.map(tid => {
+          const hit = templateById(tid);
+          return hit ? hit.name : "";
+        }).filter(Boolean);
+        activeWorkout.templateIds = ids;
+        if (ids.length > 1) {
+          activeWorkout.combined = true;
+          activeWorkout.templateId = null;
+          activeWorkout.kind = "combined";
+          if (names.length) activeWorkout.name = names.join(" + ");
+        }
+        persistActive();
+        noteWorkoutTemplate();
+        modal = null;
+        saving = false;
+        if (!added && already) showToast("That template is already in this workout");
+        else if (!added) showToast("Those exercises are already in this workout");
+        else showToast("Added " + t.name + " to this workout");
+        render();
+      } catch (err) {
+        saving = false;
+        showToast(err.message || "Couldn't add that template.");
+      }
+    }
+    function renderCombinePicker() {
+      const selected = modal && Array.isArray(modal.selected) ? modal.selected : [];
+      const rows = (state.templates || []).map(t => {
+        const order = selected.indexOf(t.id);
+        const on = order !== -1;
+        return `<button type="button" class="combine-row${on ? " on" : ""}" data-action="combine-toggle" data-id="${escapeHtml(t.id)}" aria-pressed="${on ? "true" : "false"}">
+          <span class="combine-ord">${on ? order + 1 : ""}</span>
+          <span class="combine-meta">
+            <span class="nm">${escapeHtml(t.name)}</span>
+            <span class="sub">${escapeHtml(templateLabel(t) || "No exercises yet")}</span>
+          </span>
+        </button>`;
+      }).join("");
+      const ready = selected.length >= 2;
+      const preview = ready ? combinedTitle(selected.map(templateById).filter(Boolean)) : "";
+      return `<div class="overlay" data-action="close-modal">
+        <div class="sheet sheet-scroll" role="dialog" aria-modal="true" aria-label="Combine templates">
+          <div class="grab"></div>
+          <h2>Combine templates</h2>
+          <p class="hint">Pick two or more. They stay in the order you tap. Shared exercises are listed once. Saved templates stay as they are.</p>
+          <div class="combine-list">${rows}</div>
+          ${preview ? `<p class="hint">Workout name: ${escapeHtml(preview)}</p>` : ""}
+          <div class="sheet-actions">
+            <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
+            <button type="button" class="btn primary" data-action="combine-start" ${ready ? "" : "disabled"}>Start workout</button>
+          </div>
+        </div>
+      </div>`;
+    }
+    function renderAddTemplatePicker() {
+      const used = new Set(isCombinedWorkout() ? (activeWorkout.templateIds || []) : (activeWorkout && activeWorkout.templateId ? [activeWorkout.templateId] : []));
+      const rows = (state.templates || []).map(t => {
+        const already = used.has(t.id);
+        return `<button type="button" class="combine-row${already ? " on" : ""}" data-action="wo-add-template" data-id="${escapeHtml(t.id)}">
+          <span class="combine-ord">${already ? "✓" : "+"}</span>
+          <span class="combine-meta">
+            <span class="nm">${escapeHtml(t.name)}</span>
+            <span class="sub">${escapeHtml(already ? "Already in this workout" : (templateLabel(t) || "No exercises yet"))}</span>
+          </span>
+        </button>`;
+      }).join("");
+      return `<div class="overlay" data-action="close-modal">
+        <div class="sheet sheet-scroll" role="dialog" aria-modal="true" aria-label="Add template">
+          <div class="grab"></div>
+          <h2>Add template</h2>
+          <p class="hint">Adds that template's exercises to this workout only. Saved templates stay as they are.</p>
+          <div class="combine-list">${rows || `<div class="empty">No templates yet.</div>`}</div>
+          <div class="sheet-actions">
+            <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    }
     async function finishWorkout() {
       if (!activeWorkout) return go("#/");
       noteWorkoutTemplate();
-      const finishedId = activeWorkout.templateId;
-      state.lastTemplateId = finishedId;
-      if (!demoMode) localStorage.setItem(lastTemplateKey(), finishedId || "");
-      if (!demoMode && templatesMode === "remote" && finishedId && String(finishedId).indexOf("local-") !== 0) {
-        const res = await sb.from("user_settings").update({ last_template_id: finishedId }).eq("user_id", session.user.id);
-        if (res.error) console.warn(res.error);
+      const finishedId = isCombinedWorkout() ? "" : activeWorkout.templateId;
+      if (finishedId) {
+        state.lastTemplateId = finishedId;
+        if (!demoMode) localStorage.setItem(lastTemplateKey(), finishedId || "");
+        if (!demoMode && templatesMode === "remote" && String(finishedId).indexOf("local-") !== 0) {
+          const res = await sb.from("user_settings").update({ last_template_id: finishedId }).eq("user_id", session.user.id);
+          if (res.error) console.warn(res.error);
+        }
       }
       activeWorkout = null;
       workoutDrafts = {};
@@ -8792,7 +9098,7 @@
         force: !!query,
         button: (e) => `<button type="button" data-action="library-open" data-name="${escapeHtml(e.name)}">${escapeHtml(e.name)}</button>`
       }) : "";
-      const also = workoutMode
+      const also = workoutMode && workoutLinkedTemplate()
         ? `<label class="also-save"><input type="checkbox" id="also-save-template" ${modal.alsoSave ? "checked" : ""}><span>Also save to template</span></label>`
         : "";
       return `<div class="overlay" data-action="close-modal">
@@ -8850,17 +9156,16 @@
         activeWorkout.items.push({ exerciseId: ex.id, sets: 3, reps: 10, extra: 0 });
         activeWorkout.exerciseIds = activeWorkout.items.map(item => item.exerciseId);
         persistActive();
-        if (alsoSave && activeWorkout.templateId) {
-          const t = templateById(activeWorkout.templateId);
-          if (t && !t.exerciseNames.some(n => n.toLowerCase() === ex.name.toLowerCase())) {
-            ensureTargets(t);
-            t.exerciseNames = t.exerciseNames.concat(ex.name);
-            t.targets = t.targets.concat([defaultTarget()]);
-            await saveTemplateRecord(t);
-          }
+        const linked = workoutLinkedTemplate();
+        const saveToTemplate = !!(alsoSave && linked);
+        if (saveToTemplate && !linked.exerciseNames.some(n => n.toLowerCase() === ex.name.toLowerCase())) {
+          ensureTargets(linked);
+          linked.exerciseNames = linked.exerciseNames.concat(ex.name);
+          linked.targets = linked.targets.concat([defaultTarget()]);
+          await saveTemplateRecord(linked);
         }
         modal = null;
-        showToast(alsoSave ? "Added to this workout and the template" : "Added to this workout");
+        showToast(saveToTemplate ? "Added to this workout and the template" : "Added to this workout");
       } catch (err) {
         showToast(err.message || "Couldn't add that exercise.");
       }
