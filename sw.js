@@ -1,4 +1,4 @@
-const SHELL = "lift-log-shell-v25";
+const SHELL = "lift-log-shell-v26";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

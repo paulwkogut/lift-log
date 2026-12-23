@@ -14,6 +14,18 @@ create table if not exists public.exercises (
 );
 
 alter table public.exercises add column if not exists photo_path text;
+alter table public.exercises add column if not exists notes text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'exercises_notes_len'
+  ) then
+    alter table public.exercises
+      add constraint exercises_notes_len
+      check (notes is null or char_length(notes) <= 300);
+  end if;
+end $$;
 
 create table if not exists public.sets (
   id uuid primary key default gen_random_uuid(),
