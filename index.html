@@ -135,7 +135,7 @@
       line-height: 1.4;
       overscroll-behavior: none;
     }
-    button, input { font: inherit; color: inherit; }
+    button, input, textarea { font: inherit; color: inherit; }
     button { appearance: none; background: none; border: 0; padding: 0; cursor: pointer; }
     input { background: none; border: 0; outline: none; }
     input[type="number"] { -moz-appearance: textfield; }
@@ -1745,6 +1745,71 @@
     .trend-line { color: var(--accent-2); font-weight: 750; margin: 0 4px 12px; }
     .session-sets { color: var(--text); font-weight: 650; }
     .wo-last { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .wo-prev {
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 650;
+      margin-top: 3px;
+      line-height: 1.35;
+    }
+    .pr-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 22px;
+      padding: 0 7px;
+      border-radius: 999px;
+      background: var(--good-dim);
+      color: var(--good);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+    }
+    .logged-open .pr-badge { flex-shrink: 0; }
+    .wo-note {
+      display: block;
+      width: 100%;
+      margin: 8px 0 2px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 650;
+      line-height: 1.35;
+      text-align: left;
+      white-space: pre-wrap;
+    }
+    .wo-note-add {
+      margin: 8px 0 2px;
+      min-height: 36px;
+      padding: 0 2px;
+      color: var(--accent-2);
+      font-size: 14px;
+      font-weight: 750;
+    }
+    .wo-note-edit { margin: 8px 0 4px; }
+    .wo-note-edit textarea {
+      width: 100%;
+      min-height: 72px;
+      resize: vertical;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 15px;
+    }
+    .wo-note-actions { display: flex; gap: 8px; margin-top: 8px; }
+    .wo-note-actions .log-btn { flex: 1; margin-left: 0; height: 44px; font-size: 15px; }
+    .wo-note-actions .ghost-note {
+      flex: 1;
+      min-height: 44px;
+      border-radius: 14px;
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 750;
+    }
+    .day-walks { margin: 4px 0 16px; }
     .wo-block.skipped { opacity: 0.62; }
     .wo-block.skipped .wo-ex-name {
       text-decoration: line-through;
@@ -2136,8 +2201,19 @@
       ["yellow", "Yellow", "#eab308"]
     ];
     let themeChoice = { mode: "dark", accent: "orange" };
-    const APP_VERSION = "1.25";
+    const APP_VERSION = "1.26";
     const RELEASE_NOTES = [
+      {
+        version: "1.26",
+        date: "December 23, 2026",
+        items: [
+          "During a workout, each exercise shows what you lifted last time, in your usual unit.",
+          "If a set beats your best weight, or your best reps at that weight, a small PR mark appears. Nothing plays and nothing pops up.",
+          "On the Home calendar, tap a cardio day to open that walk. A day with lifting and a walk shows both.",
+          "Add a short note on an exercise while you lift, like a bench pin or how a knee felt.",
+          "JSON backups now include your templates. Older backups still import."
+        ]
+      },
       {
         version: "1.25",
         date: "December 21, 2026",
@@ -2261,6 +2337,10 @@
     let homeExercisesOpen = false;
     let libBrowseOpen = false;
     let photoColumn = true;
+    let notesColumn = true;
+    const NOTE_MAX = 300;
+    let editingNoteId = "";
+    let noteDraft = "";
     let photoUrls = {};
     let photoPending = {};
     let photoFailed = {};
@@ -2365,6 +2445,8 @@
       if (hist) return { name: "history", id: hist[1] };
       if (h === "/cardio") return { name: "cardio" };
       if (h === "/cardio/new") return { name: "cardio", id: "new" };
+      const cardioDay = h.match(/^\/cardio\/day\/(\d{4}-\d{2}-\d{2})$/);
+      if (cardioDay) return { name: "cardio", id: "day:" + cardioDay[1] };
       const cardio = h.match(/^\/cardio\/([^/]+)$/);
       if (cardio) return { name: "cardio", id: decodeURIComponent(cardio[1]) };
       if (h === "/library") return { name: "library" };
@@ -2574,19 +2656,52 @@
       return (session && session.user && session.user.email) || "";
     }
 
+    function clipNote(value) {
+      return String(value == null ? "" : value).trim().slice(0, NOTE_MAX);
+    }
+    function notesCacheKey() {
+      return "lift-log-exercise-notes:" + ((session && session.user && session.user.id) || "");
+    }
+    function readNotesCache() {
+      try {
+        const data = JSON.parse(localStorage.getItem(notesCacheKey()) || "{}");
+        return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+      } catch {
+        return {};
+      }
+    }
+    function cacheExerciseNotes() {
+      if (demoMode || !session || !session.user) return;
+      const map = {};
+      (state.exercises || []).forEach(ex => {
+        const note = clipNote(ex && ex.notes);
+        if (ex && ex.id && note) map[ex.id] = note;
+      });
+      try { localStorage.setItem(notesCacheKey(), JSON.stringify(map)); } catch (err) {}
+    }
     function applyServerState(exercises, sets, settings) {
       const templates = state.templates || [];
       const lastTemplateId = state.lastTemplateId || null;
+      const cachedNotes = readNotesCache();
+      const prevNotes = {};
+      (state.exercises || []).forEach(ex => {
+        if (ex && ex.id) prevNotes[ex.id] = clipNote(ex.notes);
+      });
       state = {
         version: 2,
         settings: { unit: settings && settings.unit === "kg" ? "kg" : "lbs" },
-        exercises: (exercises || []).map(ex => ({
-          id: ex.id,
-          name: ex.name,
-          custom: !!ex.custom,
-          photoPath: ex.photo_path || "",
-          createdAt: ex.created_at ? new Date(ex.created_at).getTime() : Date.now()
-        })),
+        exercises: (exercises || []).map(ex => {
+          const serverNote = notesColumn ? clipNote(ex.notes) : "";
+          const localNote = clipNote(cachedNotes[ex.id] || prevNotes[ex.id] || "");
+          return {
+            id: ex.id,
+            name: ex.name,
+            custom: !!ex.custom,
+            photoPath: ex.photo_path || "",
+            notes: serverNote || localNote,
+            createdAt: ex.created_at ? new Date(ex.created_at).getTime() : Date.now()
+          };
+        }),
         sets: (sets || []).map(s => ({
           id: s.id,
           exerciseId: s.exercise_id,
@@ -2599,12 +2714,33 @@
       };
     }
 
+    function exerciseSelectCols() {
+      let cols = "id,name,custom,created_at";
+      if (photoColumn) cols += ",photo_path";
+      if (notesColumn) cols += ",notes";
+      return cols;
+    }
+    async function fetchExercises() {
+      let exRes = await sb.from("exercises").select(exerciseSelectCols()).order("created_at", { ascending: true });
+      let guard = 0;
+      while (exRes.error && isMissingColumn(exRes.error) && guard < 3) {
+        const msg = String(exRes.error.message || "").toLowerCase();
+        if (notesColumn && msg.includes("notes")) notesColumn = false;
+        else if (photoColumn && (msg.includes("photo_path") || msg.includes("photo"))) photoColumn = false;
+        else if (notesColumn) notesColumn = false;
+        else if (photoColumn) photoColumn = false;
+        else break;
+        exRes = await sb.from("exercises").select(exerciseSelectCols()).order("created_at", { ascending: true });
+        guard += 1;
+      }
+      if (!exRes.error) {
+        if (exerciseSelectCols().indexOf("photo_path") !== -1) photoColumn = true;
+        if (exerciseSelectCols().indexOf("notes") !== -1) notesColumn = true;
+      }
+      return exRes;
+    }
     async function fetchAll() {
-      let exRes = await sb.from("exercises").select("id,name,custom,created_at,photo_path").order("created_at", { ascending: true });
-      if (exRes.error && isMissingColumn(exRes.error)) {
-        photoColumn = false;
-        exRes = await sb.from("exercises").select("id,name,custom,created_at").order("created_at", { ascending: true });
-      } else if (!exRes.error) photoColumn = true;
+      let exRes = await fetchExercises();
       const [setRes, settingsRes] = await Promise.all([
         sb.from("sets").select("id,exercise_id,weight,reps,unit,performed_at").order("performed_at", { ascending: true }),
         sb.from("user_settings").select("unit,rest_message").maybeSingle()
@@ -2676,6 +2812,7 @@
         if (seq !== loadSeq) return;
         applyServerState(pack.exercises, pack.sets, pack.settings);
         applyRestMessageFromServer(pack.settings);
+        await syncPendingExerciseNotes(pack.exercises);
         await loadTemplates();
         if (seq !== loadSeq) return;
         await loadCardio();
@@ -2702,14 +2839,57 @@
 
     async function persistExerciseInsert(ex) {
       if (demoMode) return;
-      const res = await sb.from("exercises").insert({
+      const row = {
         id: ex.id,
         user_id: session.user.id,
         name: ex.name,
         custom: !!ex.custom,
         created_at: new Date(ex.createdAt).toISOString()
-      });
+      };
+      if (notesColumn && clipNote(ex.notes)) row.notes = clipNote(ex.notes);
+      let res = await sb.from("exercises").insert(row);
+      if (res.error && notesColumn && isMissingColumn(res.error)) {
+        notesColumn = false;
+        delete row.notes;
+        res = await sb.from("exercises").insert(row);
+      }
       if (res.error) throw asError(res.error, "Couldn't add that exercise.");
+      cacheExerciseNotes();
+    }
+    async function persistExerciseNote(id, notes) {
+      cacheExerciseNotes();
+      if (demoMode || !notesColumn || !session || !sb) return;
+      const res = await sb.from("exercises").update({ notes: notes || null }).eq("id", id);
+      if (res.error && isMissingColumn(res.error)) {
+        notesColumn = false;
+        return;
+      }
+      if (res.error) throw asError(res.error, "Couldn't save that note.");
+    }
+    async function syncPendingExerciseNotes(rows) {
+      if (demoMode || !notesColumn || !session || !sb) {
+        cacheExerciseNotes();
+        return;
+      }
+      const cached = readNotesCache();
+      const list = rows || [];
+      for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || !row.id) continue;
+        const local = clipNote(cached[row.id]);
+        if (!local || clipNote(row.notes)) continue;
+        const res = await sb.from("exercises").update({ notes: local }).eq("id", row.id);
+        if (res.error && isMissingColumn(res.error)) {
+          notesColumn = false;
+          break;
+        }
+        if (!res.error) {
+          row.notes = local;
+          const ex = exerciseById(row.id);
+          if (ex) ex.notes = local;
+        }
+      }
+      cacheExerciseNotes();
     }
 
     async function persistExerciseName(id, name) {
@@ -2787,13 +2967,16 @@
         const id = uid();
         seen.set(key, id);
         if (ex.id != null) idMap.set(ex.id, id);
-        exRows.push({
+        const row = {
           id,
           user_id: session.user.id,
           name,
           custom: !!(ex && ex.custom),
           created_at: toIso(ex && ex.createdAt)
-        });
+        };
+        const note = clipNote(ex && ex.notes);
+        if (note) row.notes = note;
+        exRows.push(row);
       }
       const setRows = [];
       for (const s of data.sets) {
@@ -2822,8 +3005,17 @@
       const deleted = await sb.from("exercises").delete().eq("user_id", uidNow);
       if (deleted.error) throw asError(deleted.error, "Couldn't replace your log.");
       if (built.exRows.length) {
-        const ex = await sb.from("exercises").insert(built.exRows);
+        const pendingNotes = built.exRows.map(row => ({ id: row.id, notes: clipNote(row.notes) }));
+        let ex = await sb.from("exercises").insert(built.exRows);
+        if (ex.error && isMissingColumn(ex.error)) {
+          notesColumn = false;
+          built.exRows.forEach(row => { delete row.notes; });
+          ex = await sb.from("exercises").insert(built.exRows);
+        }
         if (ex.error) throw asError(ex.error, "Couldn't import exercises.");
+        const noteMap = {};
+        pendingNotes.forEach(row => { if (row.notes) noteMap[row.id] = row.notes; });
+        try { localStorage.setItem(notesCacheKey(), JSON.stringify(noteMap)); } catch (err) {}
       }
       if (built.setRows.length) {
         const sets = await sb.from("sets").insert(built.setRows);
@@ -2844,19 +3036,31 @@
         if (!id) {
           id = uid();
           nameToId.set(key, id);
-          newRows.push({
+          const row = {
             id,
             user_id: session.user.id,
             name,
             custom: ex.custom !== false,
             created_at: toIso(ex.createdAt)
-          });
+          };
+          const note = clipNote(ex && ex.notes);
+          if (note) row.notes = note;
+          newRows.push(row);
         }
         if (ex.id != null) idMap.set(ex.id, id);
       }
       if (newRows.length) {
-        const ex = await sb.from("exercises").insert(newRows);
+        const pendingNotes = newRows.map(row => ({ id: row.id, notes: clipNote(row.notes) }));
+        let ex = await sb.from("exercises").insert(newRows);
+        if (ex.error && isMissingColumn(ex.error)) {
+          notesColumn = false;
+          newRows.forEach(row => { delete row.notes; });
+          ex = await sb.from("exercises").insert(newRows);
+        }
         if (ex.error) throw asError(ex.error, "Couldn't import exercises.");
+        const cached = readNotesCache();
+        pendingNotes.forEach(row => { if (row.notes) cached[row.id] = row.notes; });
+        try { localStorage.setItem(notesCacheKey(), JSON.stringify(cached)); } catch (err) {}
       }
       const setRows = [];
       for (const s of data.sets) {
@@ -3045,6 +3249,7 @@
       if (templateDrag) return;
       route = parseHash();
       readLoggedDraft();
+      readNoteDraft();
       syncCardioDraft();
       const scrollY = window.scrollY;
       const active = document.activeElement;
@@ -3450,6 +3655,7 @@
             ${[["1m", "1M"], ["3m", "3M"], ["6m", "6M"], ["all", "All"]].map(([id, label]) => `<button type="button" data-action="progress-range" data-range="${id}" class="${progressRange === id ? "on" : ""}">${label}</button>`).join("")}
           </div></div>
           <p class="trend-line">${escapeHtml(trendText(points, metric, bw))}</p>
+          ${exerciseNoteBlock(ex)}
           <div class="chart-card">
             <div class="lbl">${chartTitle}</div>
             <div class="chart-wrap">${svgValueChart(points)}</div>
@@ -3888,6 +4094,7 @@
             </div>`).join("");
           return `<section class="day-group">
             <div class="day-head"><button type="button" class="when title-link" data-go="#/progress/${encodeURIComponent(id)}">${escapeHtml(name)}</button></div>
+            ${ex ? exerciseNoteBlock(ex) : ""}
             ${rows || `<div class="empty">No sets yet.</div>`}
             <div class="set-plan">
               <input class="plan-input" data-hist-weight="${escapeHtml(id)}" data-date="${escapeHtml(day.date)}" inputmode="decimal" type="text" value="${escapeHtml(draft.weight)}" aria-label="Weight for ${escapeHtml(name)}">
@@ -3910,6 +4117,7 @@
             ${workoutDateButton(day.date)}
             ${template ? `<p class="hint">Adding an exercise also adds it to ${escapeHtml(template.name)}.</p>` : ""}
             ${blocks}
+            ${renderDayWalks(day.date)}
             <button type="button" class="add-ex" data-action="history-add-open" data-date="${escapeHtml(day.date)}">+ Add exercise</button>
             <button type="button" class="btn danger delete-account" data-action="history-delete-open" data-date="${escapeHtml(day.date)}">Delete workout</button>
           </main>`;
@@ -4025,15 +4233,48 @@
       historyCursor = { y: next.getFullYear(), m: next.getMonth() };
       render();
     }
+    function cardioOnDay(date) {
+      return (cardioSessions || []).filter(session => cardioDayKey(session) === date);
+    }
+    function walkSummary(session) {
+      const totals = cardioTotals(session.segments);
+      return [
+        fmtMinutes(totals.minutes) + " min",
+        totals.distance.toFixed(2) + " mi",
+        fmtCardio(totals.avgSpeed, 2) + " mph",
+        "incline " + fmtCardio(totals.avgIncline, 2)
+      ].join(" · ");
+    }
+    function renderDayWalks(date) {
+      const walks = cardioOnDay(date);
+      if (!walks.length) return "";
+      const rows = walks.map(session => `<button type="button" class="ex-row" data-go="#/cardio/${encodeURIComponent(session.id)}" aria-label="View treadmill walk on ${escapeHtml(formatDay(session.date))}">
+          <span class="meta"><span class="name">Treadmill walk</span><span class="last">${escapeHtml(walkSummary(session))}</span></span>
+          <span class="chev" aria-hidden="true">${chevron()}</span>
+        </button>`).join("");
+      return `<div class="day-walks"><div class="eyebrow">Treadmill</div><div class="ex-list">${rows}</div></div>`;
+    }
     function openHistoryDay(date) {
       if (historyDidSwipe) { historyDidSwipe = false; return; }
       if (!date) return;
       const days = workoutHistory();
       const index = days.findIndex(item => item.date === date);
-      if (index < 0) return;
-      if (historyShown < index + 1) historyShown = index + 1;
-      historyFocus = date;
-      go("#/history");
+      const walks = cardioOnDay(date);
+      if (index >= 0) {
+        if (walks.length) {
+          go("#/history/" + date);
+          return;
+        }
+        if (historyShown < index + 1) historyShown = index + 1;
+        historyFocus = date;
+        go("#/history");
+        return;
+      }
+      if (walks.length === 1) {
+        go("#/cardio/" + encodeURIComponent(walks[0].id));
+        return;
+      }
+      if (walks.length > 1) go("#/cardio/day/" + date);
     }
     function calendarCheck() {
       return `<span class="cal-check" aria-hidden="true"><svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.3 6.4 11.5 12.8 4.4"></path></svg></span>`;
@@ -4085,7 +4326,7 @@
           const check = hasWalk ? calendarCheck() : "";
           cells += `<button type="button" class="cal-day${kind}${todayCls}" data-action="cal-day" data-date="${key}" aria-label="${escapeHtml(formatDay(key) + what)}"${todayAttr}>${day}${check}</button>`;
         } else if (hasWalk) {
-          cells += `<div class="cal-day cardio${todayCls}" aria-label="${escapeHtml(formatDay(key) + ", cardio")}"${todayAttr}>${day}</div>`;
+          cells += `<button type="button" class="cal-day cardio${todayCls}" data-action="cal-day" data-date="${key}" aria-label="${escapeHtml(formatDay(key) + ", cardio")}"${todayAttr}>${day}</button>`;
         } else {
           cells += `<div class="cal-day${todayCls}"${todayAttr}>${day}</div>`;
         }
@@ -4232,6 +4473,7 @@
         </header>
         <main class="screen">
           ${photoEditor(ex)}
+          ${exerciseNoteBlock(ex)}
           <div class="pr-grid">
             <div class="pr-card">
               <div class="lbl">Heaviest</div>
@@ -4360,7 +4602,7 @@
       const exercises = names.map(name => {
         const id = "demo-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
         idByName[name] = id;
-        return { id, name, custom: false, createdAt };
+        return { id, name, custom: false, notes: "", createdAt };
       });
       const templates = plans.map((plan, i) => ({
         id: "demo-" + plan.kind,
@@ -4781,7 +5023,7 @@
             <button class="settings-row tappable" data-action="import-json">
               <div>
                 <div class="k">Import JSON</div>
-                <div class="d">Replace sets and walks from a backup</div>
+                <div class="d">Replace sets, walks, and templates from a backup</div>
               </div>
               <span class="chev">${chevron()}</span>
             </button>
@@ -4801,7 +5043,7 @@
             </button>
           </div>
           <input id="import-file" type="file" accept="application/json,.json" hidden>
-          <p class="hint">Sets and walks stay with this account. JSON includes both. CSV opens in Excel or Sheets.</p>
+          <p class="hint">Sets, walks, and templates stay with this account. JSON includes all three. CSV opens in Excel or Sheets.</p>
           <div class="eyebrow">Feedback</div>
           <div class="settings-card">
             <button type="button" class="settings-row tappable" data-go="#/feedback" ${demoMode ? "disabled" : ""}>
@@ -5402,6 +5644,12 @@
         });
       });
       bindHomeCalendar();
+      if (editingNoteId) {
+        const noteBox = document.getElementById("ex-note-" + editingNoteId);
+        if (noteBox) {
+          noteBox.addEventListener("input", () => { noteDraft = noteBox.value.slice(0, NOTE_MAX); });
+        }
+      }
       const newPw = document.getElementById("new-password");
       const confirmPw = document.getElementById("confirm-password");
       if (newPw) {
@@ -5887,6 +6135,9 @@
       if (action === "history-more") { historyShown += 12; render(); return; }
       if (action === "cal-month") return shiftHistoryMonth(Number(el.getAttribute("data-dir")));
       if (action === "cal-day") return openHistoryDay(el.getAttribute("data-date"));
+      if (action === "note-edit") return startNoteEdit(el.getAttribute("data-id"));
+      if (action === "note-cancel") return cancelNoteEdit();
+      if (action === "note-save") return saveExerciseNote(el.getAttribute("data-id"));
       if (action === "workout-date-open") {
         const date = el.getAttribute("data-date") || "";
         if (!validDay(date)) return;
@@ -6074,7 +6325,7 @@
       saving = true;
       try {
         if (modal.type === "add-exercise") {
-          const ex = { id: uid(), name, custom: true, createdAt: Date.now() };
+          const ex = { id: uid(), name, custom: true, notes: "", createdAt: Date.now() };
           await persistExerciseInsert(ex);
           state.exercises.push(ex);
           modal = null;
@@ -6114,6 +6365,7 @@
       state.sets = state.sets.filter(s => s.exerciseId !== id);
       try {
         await persistExerciseDelete(id);
+        cacheExerciseNotes();
         modal = null;
         saving = false;
         showToast("Exercise deleted");
@@ -6336,7 +6588,8 @@
     function backupCountLine() {
       const sets = state.sets.length;
       const walks = cardioSessions.length;
-      return (sets === 1 ? "1 set" : sets + " sets") + " · " + (walks === 1 ? "1 walk" : walks + " walks");
+      const templates = (state.templates || []).length;
+      return (sets === 1 ? "1 set" : sets + " sets") + " · " + (walks === 1 ? "1 walk" : walks + " walks") + " · " + (templates === 1 ? "1 template" : templates + " templates");
     }
     function backupCardioList(data) {
       if (!data || typeof data !== "object") return null;
@@ -6344,12 +6597,39 @@
       if (Array.isArray(data.cardio)) return data.cardio;
       return null;
     }
+    function backupTemplatesList(data) {
+      if (!data || typeof data !== "object") return null;
+      if (Array.isArray(data.templates)) return data.templates;
+      return null;
+    }
     function importHint(data) {
       const walks = backupCardioList(data);
+      const templates = backupTemplatesList(data);
       const lifting = "Importing replaces the exercises and sets in this account.";
-      if (!walks) return lifting + " Walks already saved stay, because this file has no cardio.";
-      const label = walks.length === 1 ? "1 walk" : walks.length + " walks";
-      return lifting + " " + label + " in this file will replace saved walks.";
+      const walkBit = !walks
+        ? " Walks already saved stay, because this file has no cardio."
+        : " " + (walks.length === 1 ? "1 walk" : walks.length + " walks") + " in this file will replace saved walks.";
+      const templateBit = !templates
+        ? " Templates already saved stay, because this file has no templates."
+        : " " + (templates.length === 1 ? "1 template" : templates.length + " templates") + " in this file will replace saved templates.";
+      return lifting + walkBit + templateBit;
+    }
+    function exportTemplates() {
+      return (state.templates || []).map((t, i) => {
+        ensureTargets(t);
+        const names = (t.exerciseNames || []).map(n => String(n));
+        return {
+          name: t.name,
+          kind: t.kind || "custom",
+          position: t.position != null ? t.position : i,
+          exerciseNames: names,
+          exerciseTargets: names.map((name, n) => ({
+            name,
+            sets: clampTarget(t.targets[n] && t.targets[n].sets, 1, 20, 3),
+            reps: clampTarget(t.targets[n] && t.targets[n].reps, 1, 100, 10)
+          }))
+        };
+      });
     }
     function exportCardioSessions() {
       return cardioSessions.map(session => ({
@@ -6392,7 +6672,8 @@
         settings: { unit: state.settings.unit },
         exercises: state.exercises,
         sets: state.sets,
-        cardioSessions: exportCardioSessions()
+        cardioSessions: exportCardioSessions(),
+        templates: exportTemplates()
       };
       downloadFile("lift-log-backup-" + todayKey(Date.now()) + ".json", JSON.stringify(payload, null, 2), "application/json");
       showToast("Backup downloaded");
@@ -6493,6 +6774,8 @@
       render();
       try {
         await replaceWithBackup(data);
+        const templates = backupTemplatesList(data);
+        if (templates) await replaceTemplatesFromBackup(templates);
         modal = null;
         draftExId = null;
         dataReadyFor = null;
@@ -6901,6 +7184,7 @@
         id: uid(),
         name: clean,
         custom: DEFAULT_NAMES.indexOf(clean) === -1,
+        notes: "",
         createdAt: Date.now()
       };
       await persistExerciseInsert(ex);
@@ -7032,6 +7316,10 @@
     function syncCardioDraft() {
       if (!session || route.name !== "cardio" || !route.id) {
         if (route.name !== "cardio" || !route.id) cardioDraft = null;
+        return;
+      }
+      if (String(route.id).indexOf("day:") === 0) {
+        cardioDraft = null;
         return;
       }
       if (route.id === "new") {
@@ -7333,6 +7621,91 @@
       sortCardio();
       if (!demoMode) cacheCardio();
     }
+    function cleanBackupTemplates(list) {
+      const out = [];
+      const seenBuiltin = new Set();
+      (list || []).forEach((item, i) => {
+        if (!item || typeof item !== "object") return;
+        const name = String(item.name || "").trim().slice(0, 40);
+        if (!name) return;
+        let kind = String(item.kind || "custom");
+        if (ROTATION.indexOf(kind) === -1) kind = "custom";
+        if (kind !== "custom") {
+          if (seenBuiltin.has(kind)) kind = "custom";
+          else seenBuiltin.add(kind);
+        }
+        const rawNames = Array.isArray(item.exerciseNames) ? item.exerciseNames
+          : Array.isArray(item.exercise_names) ? item.exercise_names : [];
+        const names = rawNames.map(n => String(n || "").trim()).filter(Boolean).slice(0, 20);
+        const rawTargets = Array.isArray(item.exerciseTargets) ? item.exerciseTargets
+          : Array.isArray(item.targets) ? item.targets
+          : Array.isArray(item.exercise_targets) ? item.exercise_targets : [];
+        const targets = names.map((n, idx) => {
+          const hit = rawTargets.find(x => x && String(x.name || "").toLowerCase() === n.toLowerCase()) || rawTargets[idx] || {};
+          return {
+            sets: clampTarget(hit.sets, 1, 20, 3),
+            reps: clampTarget(hit.reps, 1, 100, 10)
+          };
+        });
+        const position = Number(item.position);
+        out.push({
+          id: uid(),
+          name,
+          kind,
+          position: Number.isFinite(position) ? position : i,
+          exerciseNames: names,
+          targets
+        });
+      });
+      return out.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+    }
+    async function replaceTemplatesFromBackup(list) {
+      const next = cleanBackupTemplates(list);
+      const present = {};
+      next.forEach(t => { if (ROTATION.indexOf(t.kind) !== -1) present[t.kind] = true; });
+      const removed = ROTATION.filter(kind => !present[kind]);
+      try { localStorage.setItem(removedKindsKey(), JSON.stringify(removed)); } catch (err) {}
+      if (!demoMode && session && session.user) {
+        const del = await sb.from("templates").delete().eq("user_id", session.user.id);
+        if (del.error) {
+          if (!isMissingSchema(del.error)) throw asError(del.error, "Couldn't import templates.");
+          templatesMode = "local";
+        } else {
+          templatesMode = "remote";
+          if (next.length) {
+            const rows = next.map(t => {
+              const row = {
+                id: t.id,
+                user_id: session.user.id,
+                name: t.name,
+                kind: t.kind,
+                position: t.position,
+                exercise_names: t.exerciseNames
+              };
+              if (targetsColumn) {
+                row.exercise_targets = t.exerciseNames.map((name, i) => ({
+                  name,
+                  sets: t.targets[i].sets,
+                  reps: t.targets[i].reps
+                }));
+              }
+              return row;
+            });
+            let ins = await sb.from("templates").insert(rows);
+            if (ins.error && isMissingColumn(ins.error)) {
+              targetsColumn = false;
+              rows.forEach(row => { delete row.exercise_targets; });
+              ins = await sb.from("templates").insert(rows);
+            }
+            if (ins.error) throw asError(ins.error, "Couldn't import templates.");
+          }
+        }
+      }
+      state.templates = next;
+      if (state.lastTemplateId && !templateById(state.lastTemplateId)) state.lastTemplateId = null;
+      cacheTemplates();
+      await markTemplatesSeeded();
+    }
     function renderCardioSection() {
       const last = cardioSessions[0];
       let sub = "No walks yet";
@@ -7348,8 +7721,24 @@
         <button type="button" class="add-ex cardio-log" data-go="#/cardio/new">+ Log treadmill walk</button>`;
     }
     function renderCardio() {
+      if (route.id && String(route.id).indexOf("day:") === 0) return renderCardioDay(String(route.id).slice(4));
       if (route.id) return renderCardioEditor();
       return renderCardioList();
+    }
+    function renderCardioDay(date) {
+      const walks = validDay(date) ? cardioOnDay(date) : [];
+      const rows = walks.map(session => `<button type="button" class="ex-row" data-go="#/cardio/${encodeURIComponent(session.id)}" aria-label="View treadmill walk on ${escapeHtml(formatDay(session.date))}">
+          <span class="meta"><span class="name">Treadmill walk</span><span class="last">${escapeHtml(walkSummary(session))}</span></span>
+          <span class="chev" aria-hidden="true">${chevron()}</span>
+        </button>`).join("");
+      return `<header class="topbar">
+          <button class="icon-btn" data-go="#/" aria-label="Back">${backIcon()}</button>
+          <h1>${escapeHtml(validDay(date) ? formatDay(date) : "Cardio")}</h1>
+        </header>
+        <main class="screen">
+          <div class="eyebrow">Treadmill walks</div>
+          <div class="ex-list">${rows || `<div class="empty">No treadmill walks on this day.</div>`}</div>
+        </main>`;
     }
     function renderCardioList() {
       const rows = cardioSessions.map(session => {
@@ -8189,11 +8578,105 @@
       return setsFor(exId).filter(isSessionSet);
     }
     function lastSessionSets(exId) {
-      if (!activeWorkout) return [];
-      const prior = setsFor(exId).filter(s => s.createdAt < activeWorkout.startedAt && !isSessionSet(s));
+      const skipDay = activeWorkout ? workoutDateKey() : todayKey(Date.now());
+      const prior = setsFor(exId).filter(s => {
+        const day = todayKey(s.createdAt);
+        if (day >= skipDay) return false;
+        if (activeWorkout && isSessionSet(s)) return false;
+        return true;
+      });
       if (!prior.length) return [];
       const day = todayKey(prior[prior.length - 1].createdAt);
       return prior.filter(s => todayKey(s.createdAt) === day);
+    }
+    function lastSessionHint(exId) {
+      const sets = lastSessionSets(exId);
+      if (!sets.length) return "";
+      const same = sets.every(s => s.weightLbs === sets[0].weightLbs);
+      const body = same
+        ? (isBwSet(sets[0].weightLbs) ? "BW" : fmtWeight(sets[0].weightLbs, true)) + " × " + sets.map(s => s.reps).join(", ")
+        : sets.map(s => (isBwSet(s.weightLbs) ? "BW" : fmtWeight(s.weightLbs, true)) + " × " + s.reps).join(" · ");
+      return "Last · " + body;
+    }
+    function priorBest(exId, exceptId) {
+      const list = setsFor(exId).filter(s => s.id !== exceptId);
+      if (!list.length) return null;
+      let weightLbs = list[0].weightLbs;
+      let reps = list[0].reps;
+      for (const s of list) {
+        if (s.weightLbs > weightLbs) {
+          weightLbs = s.weightLbs;
+          reps = s.reps;
+        } else if (s.weightLbs === weightLbs && s.reps > reps) {
+          reps = s.reps;
+        }
+      }
+      return { weightLbs, reps };
+    }
+    function isPrSet(set) {
+      if (!set) return false;
+      const best = priorBest(set.exerciseId, set.id);
+      if (!best) return false;
+      if (set.weightLbs > best.weightLbs) return true;
+      return set.weightLbs === best.weightLbs && set.reps > best.reps;
+    }
+    function readNoteDraft() {
+      if (!editingNoteId) return;
+      const box = document.getElementById("ex-note-" + editingNoteId);
+      if (box) noteDraft = box.value.slice(0, NOTE_MAX);
+    }
+    function exerciseNoteBlock(ex) {
+      if (!ex) return "";
+      const note = clipNote(ex.notes);
+      if (editingNoteId === ex.id) {
+        return `<div class="wo-note-edit">
+          <textarea id="ex-note-${escapeHtml(ex.id)}" maxlength="${NOTE_MAX}" placeholder="Bench pin #4, left knee felt stiff…" aria-label="Note for ${escapeHtml(ex.name)}">${escapeHtml(noteDraft)}</textarea>
+          <div class="wo-note-actions">
+            <button type="button" class="ghost-note" data-action="note-cancel">Cancel</button>
+            <button type="button" class="log-btn" data-action="note-save" data-id="${escapeHtml(ex.id)}">Save note</button>
+          </div>
+        </div>`;
+      }
+      if (note) {
+        return `<button type="button" class="wo-note" data-action="note-edit" data-id="${escapeHtml(ex.id)}" aria-label="Edit note for ${escapeHtml(ex.name)}">${escapeHtml(note)}</button>`;
+      }
+      return `<button type="button" class="wo-note-add" data-action="note-edit" data-id="${escapeHtml(ex.id)}">+ Note</button>`;
+    }
+    function startNoteEdit(id) {
+      const ex = exerciseById(id);
+      if (!ex) return;
+      editingNoteId = id;
+      noteDraft = clipNote(ex.notes);
+      render();
+      const box = document.getElementById("ex-note-" + id);
+      if (box) {
+        box.focus();
+        try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {}
+      }
+    }
+    function cancelNoteEdit() {
+      editingNoteId = "";
+      noteDraft = "";
+      render();
+    }
+    async function saveExerciseNote(id) {
+      const ex = exerciseById(id);
+      if (!ex) return;
+      readNoteDraft();
+      const next = clipNote(noteDraft);
+      const prev = clipNote(ex.notes);
+      ex.notes = next;
+      editingNoteId = "";
+      noteDraft = "";
+      cacheExerciseNotes();
+      render();
+      try {
+        await persistExerciseNote(id, next);
+      } catch (err) {
+        ex.notes = prev;
+        cacheExerciseNotes();
+        toastError(err, "Couldn't save that note.");
+      }
     }
     function workoutProgress(items) {
       const list = items || workoutItems();
@@ -8914,6 +9397,7 @@
             </div>
             <button type="button" class="skip-btn" data-action="wo-unskip" data-id="${escapeHtml(id)}">Unskip</button>
           </div>
+          ${ex ? exerciseNoteBlock(ex) : ""}
         </section>`;
       }
       const planned = item.sets + (item.extra || 0);
@@ -8942,10 +9426,12 @@
               </div>
             </div>`);
           } else {
+            const pr = isPrSet(doneSet);
             rows.push(`<div class="set-plan done">
-              <button type="button" class="logged-open" data-action="edit-logged-set" data-id="${escapeHtml(doneSet.id)}" aria-label="Edit set ${i + 1} of ${escapeHtml(name)}, ${escapeHtml(weightLabel)} by ${doneSet.reps}">
+              <button type="button" class="logged-open" data-action="edit-logged-set" data-id="${escapeHtml(doneSet.id)}" aria-label="Edit set ${i + 1} of ${escapeHtml(name)}, ${escapeHtml(weightLabel)} by ${doneSet.reps}${pr ? ", personal record" : ""}">
                 <span class="set-no">Set ${i + 1}</span>
                 <span class="done-mark">✓ ${escapeHtml(weightLabel)} × ${doneSet.reps}</span>
+                ${pr ? `<span class="pr-badge">PR</span>` : ""}
                 <span class="done-edit-label">Edit</span>
               </button>
               <button type="button" class="mini danger logged-delete" data-action="delete-set" data-id="${escapeHtml(doneSet.id)}" aria-label="Delete set ${i + 1} of ${escapeHtml(name)}">${trashIcon()}</button>
@@ -8964,14 +9450,18 @@
         </div>`);
       }
       const doneCount = Math.min(logged.length, planned);
+      const hint = lastSessionHint(id);
+      const sessionPr = logged.some(isPrSet);
       return `<section class="wo-block" id="wo-${escapeHtml(id)}">
         <div class="wo-block-head">
           <div>
             <button type="button" class="wo-ex-name" data-go="#/progress/${encodeURIComponent(id)}">${escapeHtml(name)}</button>
-            <div class="wo-last">${doneCount}/${planned} sets</div>
+            <div class="wo-last">${doneCount}/${planned} sets${sessionPr ? ` · <span class="pr-badge">PR</span>` : ""}</div>
+            ${hint ? `<div class="wo-prev">${escapeHtml(hint)}</div>` : ""}
           </div>
           <button type="button" class="skip-btn" data-action="wo-skip" data-id="${escapeHtml(id)}" aria-label="Skip ${escapeHtml(name)}">Skip</button>
         </div>
+        ${ex ? exerciseNoteBlock(ex) : ""}
         ${rows.join("")}
         <button type="button" class="add-extra" data-action="wo-extra-set" data-id="${escapeHtml(id)}">+ Add set</button>
       </section>`;
